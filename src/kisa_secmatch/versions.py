@@ -25,7 +25,8 @@ class Version:
     """비교할 수 있는 버전.
 
     ``1.1.1w``처럼 뒤에 붙은 문자는 나중 버전으로, ``rc1``이나 ``3.14.0a1``의
-    ``a``처럼 숫자가 뒤따르는 문자는 정식 배포 전 버전으로 본다.
+    ``a``, Tomcat ``11.0.0-M25``의 ``M``처럼 숫자가 뒤따르는 문자는 정식 배포 전
+    버전으로 본다.
     """
 
     text: str
@@ -105,7 +106,7 @@ def _may_be_range(text: str) -> bool:
     ``16.0.4-302``는 버전이지만 ``13.1-64.43``은 범위와 모양이 같아 구분하지 못한다.
     """
     left, *rest = re.split(r"[-_+]", text, maxsplit=1)
-    right = rest[0] if rest else ""
+    right = rest[0].lower().removeprefix("v") if rest else ""
     return right[:1].isdigit() and ("." in right or left.count(".") < 2)
 
 
@@ -118,7 +119,7 @@ def _build(raw: str) -> Version:
             tokens.append((0, int(word), 0, ""))
             continue
         before_number = index + 1 < len(words) and words[index + 1].isdigit()
-        is_pre = word in _PRE_RELEASE or (word in {"a", "b"} and before_number)
+        is_pre = word in _PRE_RELEASE or (word in {"a", "b", "m"} and before_number)
         # 문자는 길이를 먼저 비교한다. OpenSSL은 1.1.1z 다음이 1.1.1za다.
         if is_pre:
             _drop_zeros(tokens)

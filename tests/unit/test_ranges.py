@@ -48,6 +48,8 @@ def kisa(*rows: tuple[str, str]) -> list[Range]:
         ("1.27.0-rc.2", "1.27rc3"),
         ("1.27.0-0", "1.27.0-alpha1"),
         ("1.26.9", "1.27.0-0"),
+        ("11.0.0-M25", "11.0.0"),
+        ("11.0.0-M9", "11.0.0-M25"),
         ("26100.10187", "26100.10251"),
     ],
 )
@@ -203,6 +205,7 @@ def test_kisa_long_cell_is_fast() -> None:
         "8.0-11",
         "22.0.0_22.23.9",
         "22.0.0+22.23.9",
+        "22.0.0-v22.23.9",
     ],
 )
 def test_parse_exact_rejects_extra_text(text: str) -> None:
@@ -502,6 +505,12 @@ def test_osv_repeated_start_keeps_lowest(starts: tuple[str, str]) -> None:
     events = [*({"introduced": start} for start in starts), {"fixed": "3.12.11"}]
     ranges = osv_ranges([{"ranges": [{"events": events}]}]).ranges
     assert evaluate(v("3.10.2"), ranges, complete=True).status is AFFECTED
+
+
+def test_osv_unsorted_start_is_unreadable() -> None:
+    # 3.12.0부터의 구간이 어디서 끝나는지 알 수 없다.
+    events = [{"introduced": "3.12.0"}, {"introduced": "0"}, {"fixed": "3.11.5"}]
+    assert not osv_ranges([{"ranges": [{"events": events}]}]).readable
 
 
 def test_osv_version_list_is_unreadable() -> None:

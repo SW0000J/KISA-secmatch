@@ -234,7 +234,9 @@ def _osv_events(events: Sequence[Mapping[str, Any]], parsed: Parsed) -> None:
             if start is None and text != "0":
                 parsed.add(None)
                 return
-            # 끝이 없이 시작이 또 나오면 더 낮은 시작부터 영향받는 것으로 본다.
+            # 끝이 없이 시작이 또 나오면 더 낮은 시작부터 영향받는 것으로 보고, 그
+            # 밖의 버전은 안전하다고 하지 않는다.
+            parsed.readable = parsed.readable and not opened
             if not opened or start is None or (low is not None and start < low):
                 low = start
             opened = True
