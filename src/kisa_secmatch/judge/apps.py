@@ -85,7 +85,7 @@ def _compare(version: Version, parsed: Parsed, *, complete: bool = False) -> Out
         return outcome
     if not parsed.readable:
         return _UNREADABLE
-    if any(item.contains(version) for item in parsed.unsure):
+    if any(item.contains(version) or item.unclear(version) for item in parsed.unsure):
         return Outcome(Status.UNKNOWN, "계열마다 수정 시점이 달라 확인이 필요함")
     return outcome
 

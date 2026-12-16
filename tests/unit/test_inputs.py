@@ -160,11 +160,26 @@ def test_parse_detail_keeps_text_outside_tables() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("<table>", "<table><caption>Chrome</caption>"),
+        ("</table>", "</table><table>Chrome"),
+        ("<p>CVE-2026-0001</p>", "<p>(https://a.example/b)Chrome</p>"),
+    ],
+)
+def test_parse_detail_keeps_text_near_tables(old: str, new: str) -> None:
+    page = DETAIL.replace(old, new)
+    assert "Chrome" in parse_detail(page.encode(), "7").text
+
+
 def test_parse_detail_keeps_text_around_nested_table() -> None:
     page = DETAIL.replace("<table>", "<table><tr><td>Python <table>", 1).replace(
-        "</table>", "</table></td></tr></table>"
+        "</table>", "</table> Chrome</td></tr></table>"
     )
-    assert "Python" in parse_detail(page.encode(), "7").text
+    text = parse_detail(page.encode(), "7").text
+    assert "Python" in text
+    assert "Chrome" in text
 
 
 def test_parse_detail_requires_body() -> None:

@@ -17,6 +17,8 @@ _QUERY = "bbsId=B0000133&menuNo=205020"
 _KNVD = "https://knvd.krcert.or.kr/rss/security/info"
 _CVE = re.compile(r"CVE-\d{4}-\d{4,7}", re.IGNORECASE)
 _DAY = re.compile(r"(\d{4})[-.](\d{2})[-.](\d{2})\.?")
+# 주소에 바로 붙은 한글과 닫는 괄호 뒤의 글은 주소로 보지 않는다.
+_LINK = re.compile(r"https?://[!-'*-~]+")
 _MAX_PAGES = 60
 _LINE_TAGS = {"br", "p", "div", "li"}
 _BODY_CLASS = "content_html"
@@ -32,7 +34,6 @@ class _Tables(HTMLParser):
         self.outside: list[str] = []
         self.has_body = False
         self._depth = 0
-        self._open_tables = 0
         self.tables: list[list[list[str]]] = []
         self.links: list[list[str]] = []
         self._cell: list[str] | None = None
@@ -44,7 +45,6 @@ class _Tables(HTMLParser):
                 self._depth += 1
                 self.has_body = True
         if tag == "table":
-            self._open_tables += 1
             if self._cell is not None:
                 # 칸 안에 표가 또 있으면 그 칸의 글을 따로 남긴다.
                 self.outside.append("".join(self._cell))
@@ -64,8 +64,6 @@ class _Tables(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag == "div" and self._depth:
             self._depth -= 1
-        if tag == "table" and self._open_tables:
-            self._open_tables -= 1
         if tag in {"td", "th"} and self._cell is not None:
             lines = "".join(self._cell).split("\n")
             text = "\n".join(filter(None, (" ".join(line.split()) for line in lines)))
@@ -80,7 +78,7 @@ class _Tables(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._depth:
             self.body.append(data)
-            if not self._open_tables:
+            if self._cell is None:
                 self.outside.append(data)
         if self._cell is not None:
             # 원본 HTML의 줄바꿈은 화면에서 공백이다.
@@ -163,7 +161,7 @@ def parse_detail(page: bytes, number: str) -> Detail:
     if not found:
         return Detail(find_cves(text), unread=text)
     # 참고 링크의 git.kernel.org 같은 주소를 제품 이름으로 보지 않는다.
-    outside = re.sub(r"https?://\S+", " ", " ".join(parser.outside))
+    outside = _LINK.sub(" ", " ".join(parser.outside))
     return Detail(find_cves(text), tuple(rows), "\n".join(unread), outside)
 
 

@@ -210,6 +210,22 @@ def test_cve_split_branch_is_not_safe() -> None:
     assert found.outcome.status is Status.UNKNOWN
 
 
+def test_cve_unsure_end_is_not_passed() -> None:
+    item = {
+        "vendor": "nodejs",
+        "product": "node",
+        "versions": [
+            {"version": "1.0", "lessThan": "2.0", "status": "affected"},
+            {"version": "0", "lessThanOrEqual": "12.0", "status": "unknown"},
+        ],
+    }
+    found = cve_evidence(
+        product("Node.js"), v("12.0.0.4204"), "CVE-2026-0001", CveRecord((item,))
+    )
+    assert found is not None
+    assert found.outcome.status is Status.UNKNOWN
+
+
 def test_cve_default_affected_covers_unlisted_version() -> None:
     item = {**node_item(), "defaultStatus": "affected"}
     record = CveRecord((item,))
@@ -294,6 +310,20 @@ def test_windows_servicing_stack_build_is_not_a_fix() -> None:
     results = judge_windows(windows("26100.10200"), frozenset(), document)
     assert results is not None
     assert results[0].outcome.status is Status.AFFECTED
+
+
+@pytest.mark.parametrize(
+    ("updates", "expected"),
+    [({"KB5000003"}, Status.NOT_AFFECTED), (set(), Status.UNKNOWN)],
+)
+def test_windows_servicing_stack_only_uses_update_number(
+    updates: set[str], expected: Status
+) -> None:
+    document = msrc(("Servicing Stack Update", "10.0.26100.10100", "5000003"))
+    results = judge_windows(windows("26100.10200"), frozenset(updates), document)
+    assert results is not None
+    assert results[0].outcome.status is expected
+    assert "KB5000003" in results[0].outcome.reason
 
 
 def test_windows_not_in_document_is_none() -> None:

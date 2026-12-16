@@ -186,7 +186,7 @@ class Scanner:
             evidence.append(missing_cve_evidence(cve, reason))
         elif found := cve_evidence(item.product, version, cve, record):
             evidence.append(found)
-        elif name := _similar_name(item.product, record):
+        elif name := _similar_name(item.product, record, any_vendor=not evidence):
             reason = f"원본의 제품 이름 '{name[:80]}'이 이 제품인지 확인하지 못함"
             evidence.append(missing_cve_evidence(cve, reason))
         elif not evidence and _has_product_name(record):
@@ -349,15 +349,16 @@ def _linked_cves(product: Product, notice: Notice) -> tuple[list[str], bool]:
     return list(dict.fromkeys(cves)), True
 
 
-def _similar_name(product: Product, record: CveRecord) -> str:
+def _similar_name(product: Product, record: CveRecord, *, any_vendor: bool) -> str:
     """대응표와 다르지만 이 제품일 수 있는 이름을 원본에서 찾는다.
 
-    제조사가 없는 오래된 자료는 버전을 문장으로 적어 비교할 수 없으므로 제외한다.
+    제조사가 없는 오래된 자료는 버전을 문장으로 적어 비교할 수 없다. 다른 자료로
+    판정할 수 있으면 제외하고, 이름을 확인할 자료가 이것뿐이면 포함한다.
     """
     for item in record.affected:
         name = str(item.get("product") or "")
         vendor = str(item.get("vendor") or "").casefold()
-        if vendor not in _NO_NAME and product.mentioned_in(name):
+        if (any_vendor or vendor not in _NO_NAME) and product.mentioned_in(name):
             return name
     return ""
 

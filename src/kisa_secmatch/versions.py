@@ -59,6 +59,21 @@ class Version:
         size = len(other.tokens)
         return self != other and self.tokens[:size] == other.tokens
 
+    def comparable(self, other: "Version") -> bool:
+        """어느 쪽이 나중인지 알 수 있는지 확인한다.
+
+        ``15.1``과 ``15SU5``처럼 처음 달라지는 자리가 숫자와 문자면 알 수 없다.
+        """
+        for left, right in zip(self.tokens, other.tokens, strict=False):
+            if left != right:
+                letters = [token[0] == 0 and token[3] != "" for token in (left, right)]
+                return letters[0] == letters[1]
+        return True
+
+    def deeper_than(self, depth: int) -> bool:
+        """``depth``번째 자리 뒤에 0이 아닌 값이 있는지 확인한다."""
+        return any(token != _END for token in self.tokens[depth:])
+
     def branch(self, depth: int) -> tuple[Token, ...]:
         """앞에서부터 ``depth``개 값을 버전 계열로 돌려준다."""
         padded = self.tokens + (_END,) * max(0, depth - len(self.tokens))
@@ -85,11 +100,12 @@ def parse_exact(text: str) -> Version | None:
 
 
 def _may_be_range(text: str) -> bool:
-    """붙임표로 적은 범위일 수 있는지 확인한다.
+    """``22.0.0-22.23.9``처럼 기호로 이은 범위일 수 있는지 확인한다.
 
     ``16.0.4-302``는 버전이지만 ``13.1-64.43``은 범위와 모양이 같아 구분하지 못한다.
     """
-    left, _, right = text.partition("-")
+    left, *rest = re.split(r"[-_+]", text, maxsplit=1)
+    right = rest[0] if rest else ""
     return right[:1].isdigit() and ("." in right or left.count(".") < 2)
 
 

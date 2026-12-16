@@ -364,6 +364,13 @@ def test_cve_in_text_without_product_needs_check(
     assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
 
 
+def test_cve_in_text_without_vendor_needs_check(site: Site, store: Store) -> None:
+    row = ("CVE-2020-0001", "Node.js", "10.0.0 미만", "10.0.0")
+    site.notice = f"<p>{CVE}</p>" + table(row)
+    site.cves[CVE] = cve_record(CVE, "n/a", "https://github.com/nodejs/node")
+    assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
+
+
 def test_product_only_in_text_needs_check(site: Site, store: Store) -> None:
     row = (CVE, "다른 제품", "1.0 미만", "1.0")
     site.notice = "<p>o Node.js에서 발생하는 취약점</p>" + table(row)

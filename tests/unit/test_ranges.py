@@ -201,6 +201,8 @@ def test_kisa_long_cell_is_fast() -> None:
         "22.0.0-24.1.0",
         "8-11",
         "8.0-11",
+        "22.0.0_22.23.9",
+        "22.0.0+22.23.9",
     ],
 )
 def test_parse_exact_rejects_extra_text(text: str) -> None:
@@ -208,7 +210,8 @@ def test_parse_exact_rejects_extra_text(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["16.0.4-302", "1.1.1x", "8u511-perf", "1.27.0-0", "1.27.0-rc.2"]
+    "text",
+    ["16.0.4-302", "1.1.1x", "8u511-perf", "1.27.0-0", "1.8.0_442", "17.0.21+9"],
 )
 def test_parse_exact_keeps_real_versions(text: str) -> None:
     assert parse_exact(text) is not None
@@ -232,6 +235,28 @@ BRANCHES = [("15.5 이하", "15.5.5-014"), ("16.0", "16.0.4-302"), ("16.5", "16.
         ([("8.0", "")], "8.0.3", UNKNOWN),
         ([("8.0", "")], "8.0", AFFECTED),
         ([("8.0", "")], "8.1", NO_DATA),
+        # 버전 하나의 해결 버전은 같은 계열(앞 두 자리)에만 근거가 된다.
+        ([("22.3.0", "22.3.1"), ("24.2.0 미만", "")], "22.9.0", AFFECTED),
+        ([("22.3.0", "22.3.1"), ("24.2.0 미만", "")], "22.3.2", SAFE),
+        ([("22.3.x", "22.3.1"), ("24.2.0 미만", "")], "22.9.0", AFFECTED),
+        ([("10.3.26", "10.3.27"), ("11.3.12", "11.3.13")], "10.5.0", NO_DATA),
+        (BRANCHES, "16.0.4-302", SAFE),
+        # "10 미만"은 10.0 계열을 고쳤다는 근거가 아니다.
+        ([("8.3.1 이상 10 미만", ""), ("10.3", "")], "10.0.1", UNKNOWN),
+        ([("8.3.1 이상 10.0.1 미만", ""), ("10.3", "")], "10.0.1", SAFE),
+        # 자기 계열에 더 높은 취약 버전이 있거나, 자기 계열의 시작 전이면 알 수 없다.
+        ([("22.23.0", ""), ("22.23.6", "")], "22.23.5", UNKNOWN),
+        ([("2.43.3 이상 2.43.6 미만", ""), ("2.45.0", "")], "2.43.1", UNKNOWN),
+        # "22.x"의 끝인 23은 23 계열을 나누는 기준이 아니다.
+        (
+            [("22.x 이하", ""), ("23.0.0 이상 23.5.0 미만", ""), ("24.2.0 미만", "")],
+            "23.7.0",
+            SAFE,
+        ),
+        # 15.1과 15SU5는 어느 쪽이 나중인지 알 수 없다.
+        ([("15", "15SU5 이상")], "15.1", UNKNOWN),
+        ([("2.4x 이하", "")], "2.4.5", UNKNOWN),
+        ([("1.1.1k 이하", "")], "1.1.1w", SAFE),
         ([("8.0", "")], "9.0", NO_DATA),
         # Java SE 공지는 영향받는 버전과 해결 버전을 하나씩만 적는다.
         (
@@ -312,6 +337,9 @@ def test_cve_text_range(text: str, installed: str, expected: Status) -> None:
         {"version": "0", "lessThanOrEqual": "22.0.0-22.23.9"},
         {"version": "<= 22.0.0-22.23.9"},
         {"version": "= 3.0-3.5.4"},
+        # 앞 두 자리가 다르면 빠진 기호가 무엇인지 알 수 없다.
+        {"version": ">= 2.19.0, 2.30.1"},
+        {"version": "3.5", "lessThan": "3.2", "status": "unknown"},
         {
             "version": "0",
             "lessThan": "9.0",
@@ -379,7 +407,9 @@ def test_cve_text_lists_single_versions() -> None:
     results = {
         "2.45.0": AFFECTED,
         "2.43.1": AFFECTED,
-        "2.43.5": UNKNOWN,
+        # 2.43 계열의 줄이 따로 있으므로 2.45.0은 다른 계열의 이야기다.
+        "2.43.5": SAFE,
+        "2.44.0": UNKNOWN,
         "2.46.0": SAFE,
     }
     for text, expected in results.items():
@@ -447,8 +477,29 @@ def test_osv_events(installed: str, expected: Status) -> None:
     assert evaluate(v(installed), ranges, complete=True).status is expected
 
 
-def test_osv_repeated_start_keeps_first() -> None:
-    events = [{"introduced": "0"}, {"introduced": "3.12.0"}, {"fixed": "3.12.11"}]
+def test_listed_versions_of_other_branches_are_ignored() -> None:
+    # CVE-2026-113408 원본은 계열마다 마지막 취약 버전만 하나씩 적었다.
+    entries = [{"version": text} for text in ("2.50.1", "2.51.2", "2.56.0")]
+    ranges = cve_ranges({"versions": entries}).ranges
+    assert evaluate(v("2.50.2"), ranges).status is NO_DATA
+    assert evaluate(v("2.50.0"), ranges).status is UNKNOWN
+    assert evaluate(v("2.53.0"), ranges).status is UNKNOWN
+
+
+def test_cve_all_versions_is_affected() -> None:
+    parsed = cve_ranges({"versions": [{"version": "All versions"}]})
+    assert parsed.readable
+    assert evaluate(v("1.26.11"), parsed.ranges).status is AFFECTED
+
+
+@pytest.mark.parametrize("affected", [{"ranges": [{"events": []}]}, {}])
+def test_osv_empty_part_is_unreadable(affected: dict[str, object]) -> None:
+    assert not osv_ranges([*OSV, affected]).readable
+
+
+@pytest.mark.parametrize("starts", [("0", "3.12.0"), ("3.12.0", "0")])
+def test_osv_repeated_start_keeps_lowest(starts: tuple[str, str]) -> None:
+    events = [*({"introduced": start} for start in starts), {"fixed": "3.12.11"}]
     ranges = osv_ranges([{"ranges": [{"events": events}]}]).ranges
     assert evaluate(v("3.10.2"), ranges, complete=True).status is AFFECTED
 

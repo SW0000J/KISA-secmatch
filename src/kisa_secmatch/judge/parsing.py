@@ -13,7 +13,7 @@ from kisa_secmatch.judge.ranges import Range
 from kisa_secmatch.versions import Version, parse_exact
 
 _NO_LOW = {"", "0", "*", "n/a", "unspecified", "unknown"}
-_ALL_VERSIONS = {"모든버전", "전체버전", "전버전"}
+_ALL_VERSIONS = {"모든버전", "전체버전", "전버전", "allversions"}
 _BOUND = re.compile(
     r"([^\s~,]{1,60})\s{0,3}(?:버전\s{0,3})?(이상|초과|이하|미만|이전)(?:\s?버전)?"
 )
@@ -47,7 +47,7 @@ def kisa_ranges(affected: str, fixed: str) -> Parsed:
         parsed.add(None)
         return parsed
     fixed_version = _single_version(fixed)
-    if re.sub(r"\s", "", affected) in _ALL_VERSIONS:
+    if _is_all(affected):
         parsed.add(Range(fixed=fixed_version))
         return parsed
     # 칸 안의 줄마다 다른 계열이 적히므로 공백을 정리하기 전에 나눈다.
@@ -55,6 +55,10 @@ def kisa_ranges(affected: str, fixed: str) -> Parsed:
         if part.strip():
             parsed.add(_kisa_part(part.strip(), fixed_version))
     return parsed
+
+
+def _is_all(text: str) -> bool:
+    return "".join(text.split()).casefold() in _ALL_VERSIONS
 
 
 def _single_version(text: str) -> Version | None:
@@ -138,7 +142,7 @@ def cve_ranges(affected: Mapping[str, Any]) -> Parsed:
         item = _cve_entry(entry)
         # 브랜치별 수정 시점이 따로 있으면 범위 안의 어느 버전이 안전한지 모른다.
         split = any(change.get("at") != entry.get("lessThan") for change in changes)
-        if item is not None and (split or status != "affected"):
+        if item is not None and item.valid and (split or status != "affected"):
             parsed.unsure.append(item)
         else:
             parsed.add(item)
@@ -152,6 +156,8 @@ def _cve_entry(entry: Mapping[str, Any]) -> Range | None:
     below = entry.get("lessThan")
     up_to = entry.get("lessThanOrEqual")
     if below is None and up_to is None:
+        if _is_all(start):
+            return Range()
         if _OPERATOR.search(start):
             return _operator_range(start)
         return _only_version(start, None)
@@ -178,9 +184,11 @@ def _operator_range(text: str) -> Range | None:
     found = _OPERATOR.findall(text)
     rest = _OPERATOR.sub("", text).replace(",", " ").split()
     if len(rest) == 1 and [operator for operator, _ in found] == [">="]:
-        # ">= 2.19.0, 2.19.4"처럼 끝 버전의 기호가 빠진 자료가 있다. 그 버전까지
-        # 영향받는 것으로 본다.
-        found.append(("<=", rest.pop()))
+        # ">= 2.19.0, 2.19.4"처럼 끝 버전의 기호가 빠진 자료가 있다. 같은 계열이면
+        # 그 버전까지 영향받는 것으로 본다.
+        start, end = parse_exact(found[0][1]), parse_exact(rest[0])
+        if start is not None and end is not None and start.branch(2) == end.branch(2):
+            found.append(("<=", rest.pop()))
     if rest:
         return None
     if len(found) == 1 and found[0][0] == "=":
@@ -208,10 +216,11 @@ def osv_ranges(affected: Iterable[Mapping[str, Any]]) -> Parsed:
         if item.get("versions"):
             # 지금은 쓰이지 않는 형식이다. 쓰이기 시작하면 놓치지 않고 알린다.
             parsed.add(None)
-        for span in item.get("ranges") or []:
+        spans = item.get("ranges") or []
+        if not spans or not all(span.get("events") for span in spans):
+            parsed.add(None)
+        for span in spans:
             _osv_events(span.get("events") or [], parsed)
-    if not parsed.ranges:
-        parsed.readable = False
     return parsed
 
 
@@ -220,14 +229,14 @@ def _osv_events(events: Sequence[Mapping[str, Any]], parsed: Parsed) -> None:
     opened = False
     for event in events:
         if "introduced" in event:
-            if opened:
-                # 끝이 없이 시작이 또 나오면 먼저 나온 시작이 계속 유효하다.
-                continue
-            start = str(event["introduced"])
-            low = None if start == "0" else parse_exact(start)
-            if low is None and start != "0":
+            text = str(event["introduced"])
+            start = None if text == "0" else parse_exact(text)
+            if start is None and text != "0":
                 parsed.add(None)
                 return
+            # 끝이 없이 시작이 또 나오면 더 낮은 시작부터 영향받는 것으로 본다.
+            if not opened or start is None or (low is not None and start < low):
+                low = start
             opened = True
             continue
         last = "last_affected" in event
