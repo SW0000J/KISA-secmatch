@@ -94,9 +94,12 @@ try {
 
     # Write to a temporary file first so that a failure keeps the previous result.
     $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutFile)
-    $temp = "$target.tmp"
+    # CreateNew refuses an existing file, so a prepared link cannot redirect the write.
+    $temp = "$target.$([Guid]::NewGuid().ToString('N')).tmp"
     $utf8 = New-Object System.Text.UTF8Encoding $false
-    [IO.File]::WriteAllText($temp, (($lines -join "`n") + "`n"), $utf8)
+    $bytes = $utf8.GetBytes(($lines -join "`n") + "`n")
+    $stream = New-Object IO.FileStream $temp, 'CreateNew', 'Write', 'None'
+    try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
     Move-Item -LiteralPath $temp -Destination $target -Force
 }
 catch {

@@ -93,7 +93,10 @@ def update_steps(installed: str, findings: Sequence[Finding]) -> list[Step]:
 
 def safe_url(url: str) -> str:
     """외부 자료의 주소 중 http와 https만 링크로 쓴다."""
-    return url if urlsplit(url).scheme in {"http", "https"} else ""
+    try:
+        return url if urlsplit(url).scheme in {"http", "https"} else ""
+    except ValueError:
+        return ""
 
 
 def render(result: Result, now: datetime) -> str:

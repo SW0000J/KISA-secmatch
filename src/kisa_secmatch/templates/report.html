@@ -117,8 +117,8 @@ ul { margin: 6px 0; padding-left: 20px; }
 {% endfor %}
 
 <h2>비교한 범위</h2>
-<p>KISA 공지 {{ result.notice_count }}건과 취약점 자료를 아래 제품과 비교했습니다. 영향 없음으로 확인한 취약점은 {{ result.coverage.not_affected }}건입니다.</p>
-<ul>{% for name in result.compared %}<li>{{ name }}</li>{% endfor %}</ul>
+<p>KISA 공지 {{ result.notice_count }}건과 취약점 자료를 아래 제품과 비교했습니다. 영향 없음으로 확인한 취약점은 {{ result.coverage.not_affected }}건입니다.{% if result.coverage.unconfirmed %} 이 가운데 {{ result.coverage.unconfirmed }}건은 CVE 원본에 제품 이름이 없어 OSV나 KISA 자료만으로 판단했습니다.{% endif %}</p>
+<ul>{% for item in result.compared %}<li>{{ item.name }}: {% if item.count %}취약점 {{ item.count }}건과 비교{% else %}<b>비교할 자료가 없어 판정하지 못함</b>{% endif %}</li>{% endfor %}</ul>
 <details>
 <summary>비교하지 못한 프로그램 {{ result.coverage.unmapped|length }}개</summary>
 <p class="sub">이름 대응표에 없어 취약점을 확인하지 않았습니다. 안전하다는 뜻이 아닙니다.</p>

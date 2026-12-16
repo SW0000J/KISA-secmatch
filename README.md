@@ -36,14 +36,14 @@ uv run kisa-secmatch
 | 판정 | 뜻 |
 |---|---|
 | 업데이트 필요 | 설치한 버전이 취약한 범위에 있음 |
-| 확인 필요 | 자료가 부족하거나 서로 달라 판정하지 못함. **안전하다는 뜻이 아님** |
+| 확인 필요 | 자료가 없거나, 해석하지 못했거나, 서로 달라 판정하지 못함. **안전하다는 뜻이 아님** |
 | 비교하지 못한 프로그램 | 이름 대응표에 없어 확인하지 않음. **안전하다는 뜻이 아님** |
 
-지금 비교하는 제품은 Windows 11과 Windows Server, Node.js, Java SE, 한컴오피스 2022, Python, Go, Git, Google Chrome입니다. 한컴오피스와 Chrome은 KISA와 KNVD에 올라온 취약점만 비교합니다. 제품은 [products.toml](src/kisa_secmatch/data/products.toml)에 추가할 수 있습니다.
+지금 비교하는 제품은 Windows 11과 Windows Server, Node.js, Java SE, 한컴오피스 2022, Python, Go, Git, Google Chrome입니다. 제품별로 비교한 취약점 수는 결과 화면에 표시합니다. Java SE, 한컴오피스, Chrome은 KISA와 KNVD에 올라온 취약점만 비교하며, 비교할 자료가 없으면 "확인 필요"로 표시합니다. 제품은 [products.toml](src/kisa_secmatch/data/products.toml)에 추가할 수 있습니다.
 
 ## 외부로 보내는 것
 
-설치 목록과 컴퓨터 이름은 보내지 않습니다. 자료를 받아 PC 안에서 비교합니다. 다만 설치한 제품과 관련된 CVE 번호를 조회하므로, 조회한 번호로 어떤 제품을 쓰는지 짐작할 수는 있습니다.
+설치 목록과 컴퓨터 이름은 보내지 않습니다. 자료를 받아 PC 안에서 비교합니다. 다만 관련된 CVE 번호를 하나씩 조회하므로, 자료를 제공하는 서버는 조회한 번호로 어떤 제품의 대략 어떤 버전을 쓰는지 짐작할 수 있습니다.
 
 `data/` 폴더에는 설치 목록과 취약점 결과가 있으므로 공유하지 마세요.
 

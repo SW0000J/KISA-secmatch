@@ -8,6 +8,7 @@ from kisa_secmatch.inventory import App, WindowsInfo
 from kisa_secmatch.judge.apps import combine, cve_evidence, kisa_evidence
 from kisa_secmatch.judge.windows import judge_windows, msrc_product_name
 from kisa_secmatch.models import (
+    CveRecord,
     Evidence,
     Notice,
     NoticeRow,
@@ -38,7 +39,11 @@ def evidence(*statuses: Status) -> list[Evidence]:
     [
         ([Status.AFFECTED], Verdict.AFFECTED),
         ([Status.AFFECTED, Status.UNKNOWN], Verdict.AFFECTED),
+        ([Status.AFFECTED, Status.NO_DATA], Verdict.AFFECTED),
         ([Status.AFFECTED, Status.NOT_AFFECTED], Verdict.CHECK),
+        ([Status.NOT_AFFECTED, Status.UNKNOWN], Verdict.CHECK),
+        ([Status.NOT_AFFECTED, Status.NO_DATA], Verdict.NOT_AFFECTED),
+        ([Status.NO_DATA], Verdict.CHECK),
         ([Status.NOT_AFFECTED, Status.NOT_AFFECTED], Verdict.NOT_AFFECTED),
         ([Status.UNKNOWN], Verdict.CHECK),
         ([], Verdict.CHECK),
@@ -46,6 +51,25 @@ def evidence(*statuses: Status) -> list[Evidence]:
 )
 def test_combine(statuses: list[Status], expected: Verdict) -> None:
     assert combine(evidence(*statuses))[0] is expected
+
+
+@pytest.mark.parametrize(
+    ("silent_before_start", "expected"),
+    [(True, Verdict.NOT_AFFECTED), (False, Verdict.CHECK)],
+)
+def test_combine_start_version_needs_agreement(
+    silent_before_start: bool, expected: Verdict
+) -> None:
+    items = [
+        Evidence("OSV", "", "", Outcome(Status.NOT_AFFECTED, "", before_start=True)),
+        Evidence(
+            "CVE",
+            "",
+            "",
+            Outcome(Status.NO_DATA, "", before_start=silent_before_start),
+        ),
+    ]
+    assert combine(items)[0] is expected
 
 
 @pytest.mark.parametrize(
@@ -91,6 +115,43 @@ def test_similar_name_is_not_matched(name: str) -> None:
     assert not [p for p in load_products() if p.matches_app(app)]
 
 
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("Google Chrome", "o Chrome에서 발생하는 취약점"),
+        ("Python", "o Python에서 발생하는 취약점"),
+        ("Java SE (Oracle JDK)", "Oracle Java SE의 취약점"),
+        ("Java SE (Oracle JDK)", "JDK를 사용하는 경우"),
+        ("Go", "Go의 표준 라이브러리"),
+        ("한컴오피스 2022", "한글 2022 취약점"),
+        ("한컴오피스 2022", "한컴\xa0오피스 취약점"),
+    ],
+)
+def test_name_before_korean_particle_is_found(name: str, text: str) -> None:
+    assert product(name).mentioned_in(text)
+
+
+@pytest.mark.parametrize(
+    ("name", "vendor", "cve_product"),
+    [
+        ("Node.js", "nodejs", "node"),
+        ("Node.js", "Node.js", "Node.js"),
+        ("Go", "Go standard library", "net/http"),
+        ("Go", "Golang", "Go"),
+    ],
+)
+def test_original_product_names(name: str, vendor: str, cve_product: str) -> None:
+    assert product(name).matches_cve(vendor, cve_product)
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [("Go", "Google Cloud"), ("Git", "GitLab의 취약점"), ("Python", "MicroPython의")],
+)
+def test_longer_name_is_not_found(name: str, text: str) -> None:
+    assert not product(name).mentioned_in(text)
+
+
 def notice(*rows: NoticeRow) -> Notice:
     cves = tuple(cve for row in rows for cve in row.cves)
     return Notice("1", "시험 공지", "https://example.org", "2026-01-01", cves, rows)
@@ -114,6 +175,65 @@ def test_kisa_unreadable_row_prevents_safe() -> None:
     assert found.outcome.status is Status.UNKNOWN
 
 
+def test_kisa_row_without_cve_uses_notice_cves() -> None:
+    rows = (NoticeRow((), "Node.js", "22.24.0 미만", "22.24.0"),)
+    found = kisa_evidence(
+        product("Node.js"),
+        v("22.23.5"),
+        "CVE-2026-0001",
+        Notice("1", "", "", "", ("CVE-2026-0001",), rows),
+    )
+    assert found is not None
+    assert found.outcome.status is Status.AFFECTED
+
+
+def node_item(**values: Any) -> dict[str, Any]:
+    entry = {"version": "22.0.0", "status": "affected", **values}
+    return {"vendor": "nodejs", "product": "node", "versions": [entry]}
+
+
+def test_cve_worst_item_is_used() -> None:
+    items = (node_item(lessThan="22.1.0"), node_item(lessThan="22.24.0"))
+    for order in (items, items[::-1]):
+        found = cve_evidence(
+            product("Node.js"), v("22.23.5"), "CVE-2026-0001", CveRecord(order)
+        )
+        assert found is not None
+        assert found.outcome.status is Status.AFFECTED
+
+
+def test_cve_split_branch_is_not_safe() -> None:
+    changes = [{"at": "22.10.0", "status": "unaffected"}]
+    record = CveRecord((node_item(lessThan="22.24.0", changes=changes),))
+    found = cve_evidence(product("Node.js"), v("22.23.5"), "CVE-2026-0001", record)
+    assert found is not None
+    assert found.outcome.status is Status.UNKNOWN
+
+
+def test_cve_unsure_end_is_not_passed() -> None:
+    item = {
+        "vendor": "nodejs",
+        "product": "node",
+        "versions": [
+            {"version": "1.0", "lessThan": "2.0", "status": "affected"},
+            {"version": "0", "lessThanOrEqual": "12.0", "status": "unknown"},
+        ],
+    }
+    found = cve_evidence(
+        product("Node.js"), v("12.0.0.4204"), "CVE-2026-0001", CveRecord((item,))
+    )
+    assert found is not None
+    assert found.outcome.status is Status.UNKNOWN
+
+
+def test_cve_default_affected_covers_unlisted_version() -> None:
+    item = {**node_item(), "defaultStatus": "affected"}
+    record = CveRecord((item,))
+    found = cve_evidence(product("Node.js"), v("22.23.5"), "CVE-2026-0001", record)
+    assert found is not None
+    assert found.outcome.status is Status.UNKNOWN
+
+
 def test_cve_default_affected_prevents_safe() -> None:
     item = {
         "vendor": "nodejs",
@@ -121,7 +241,7 @@ def test_cve_default_affected_prevents_safe() -> None:
         "defaultStatus": "affected",
         "versions": [{"version": "0", "lessThan": "22.24.0", "status": "affected"}],
     }
-    record = {"cna": {"affected": [item]}}
+    record = CveRecord((item,))
     found = cve_evidence(product("Node.js"), v("22.24.0"), "CVE-2026-0001", record)
     assert found is not None
     assert found.outcome.status is Status.UNKNOWN
@@ -144,6 +264,7 @@ def msrc(*fixes: tuple[str, str, str]) -> dict[str, Any]:
         "Vulnerability": [
             {
                 "CVE": "CVE-2026-0001",
+                "ProductStatuses": [{"ProductID": ["1"], "Type": 3}],
                 "Remediations": [
                     {
                         "SubType": kind,
@@ -179,6 +300,30 @@ def test_windows_build(build: str, updates: set[str], expected: Status) -> None:
     results = judge_windows(windows(build), frozenset(updates), DOCUMENT)
     assert results is not None
     assert results[0].outcome.status is expected
+
+
+def test_windows_servicing_stack_build_is_not_a_fix() -> None:
+    document = msrc(
+        ("Servicing Stack Update", "10.0.26100.10100", "5000003"),
+        ("Security Update", "10.0.26100.10251", "5000001"),
+    )
+    results = judge_windows(windows("26100.10200"), frozenset(), document)
+    assert results is not None
+    assert results[0].outcome.status is Status.AFFECTED
+
+
+@pytest.mark.parametrize(
+    ("updates", "expected"),
+    [({"KB5000003"}, Status.NOT_AFFECTED), (set(), Status.UNKNOWN)],
+)
+def test_windows_servicing_stack_only_uses_update_number(
+    updates: set[str], expected: Status
+) -> None:
+    document = msrc(("Servicing Stack Update", "10.0.26100.10100", "5000003"))
+    results = judge_windows(windows("26100.10200"), frozenset(updates), document)
+    assert results is not None
+    assert results[0].outcome.status is expected
+    assert "KB5000003" in results[0].outcome.reason
 
 
 def test_windows_not_in_document_is_none() -> None:
