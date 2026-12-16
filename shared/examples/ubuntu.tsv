@@ -1,0 +1,10 @@
+#format	1
+#collector	0.1.0
+#host	example-ubuntu	2026-12-16T03:00:02Z
+os	linux	ubuntu	24.04	6.8.0-51-generic	x86_64	Ubuntu 24.04.1 LTS
+pkg	deb	libssl3t64	3.0.13-0ubuntu3.4	amd64	openssl	3.0.13-0ubuntu3.4		Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>	Ubuntu	ii
+pkg	deb	apache2	2.4.58-1ubuntu8.5	amd64	apache2	2.4.58-1ubuntu8.5		Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>		hi
+pkg	deb	nginx	1.27.3-1~noble	amd64	nginx	1.27.3-1~noble		NGINX Packaging <nginx-packaging@f5.com>	nginx	ii
+source	dpkg	3	0
+source	apt-origin	2	0
+#end	6

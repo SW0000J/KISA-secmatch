@@ -16,6 +16,7 @@ from kisa_secmatch.feeds.kisa import (
 )
 from kisa_secmatch.inventory import (
     InventoryError,
+    LinuxInfo,
     WindowsInfo,
     collect,
     parse_inventory,
@@ -32,7 +33,7 @@ EXAMPLE = (ROOT / "shared/examples/windows.tsv").read_text(encoding="utf-8")
 def test_example_inventory_is_readable() -> None:
     inventory = parse_inventory(EXAMPLE)
     assert inventory.host == "EXAMPLE-PC"
-    assert inventory.windows == WindowsInfo(
+    assert inventory.system == WindowsInfo(
         "24H2", "26100.10251", "Client", "AMD64", "Windows 10 Pro"
     )
     assert [app.name for app in inventory.apps] == ["Node.js", "한컴오피스 2022 한글"]
@@ -55,6 +56,41 @@ def test_broken_inventory_is_rejected(old: str, new: str) -> None:
     assert old in EXAMPLE
     with pytest.raises(InventoryError):
         parse_inventory(EXAMPLE.replace(old, new))
+
+
+def test_linux_inventory_is_readable() -> None:
+    text = (ROOT / "shared/examples/ubuntu.tsv").read_text(encoding="utf-8")
+    inventory = parse_inventory(text)
+    assert inventory.system == LinuxInfo(
+        "ubuntu", "24.04", "6.8.0-51-generic", "x86_64", "Ubuntu 24.04.1 LTS"
+    )
+    openssl, apache, nginx = inventory.packages
+    assert (openssl.name, openssl.source) == ("libssl3t64", "openssl")
+    assert (apache.origin, apache.status) == ("", "hi")
+    assert nginx.origin == "nginx"
+
+
+def test_rpm_inventory_keeps_module() -> None:
+    text = (ROOT / "shared/examples/rocky.tsv").read_text(encoding="utf-8")
+    openssl, nodejs = parse_inventory(text).packages
+    assert openssl.version == "1:3.2.2-6.el9_5"
+    assert nodejs.module.startswith("nodejs:20:")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("os\tlinux", "os\tplan9"),
+        ("os\tlinux\tubuntu", "os\tlinux\t"),
+        ("pkg\tdeb\tnginx\t", "pkg\tdeb\t"),
+        ("pkg\tdeb", "app\tdeb"),
+    ],
+)
+def test_broken_linux_inventory_is_rejected(old: str, new: str) -> None:
+    text = (ROOT / "shared/examples/ubuntu.tsv").read_text(encoding="utf-8")
+    assert old in text
+    with pytest.raises(InventoryError):
+        parse_inventory(text.replace(old, new))
 
 
 def test_inventory_without_apps_is_rejected() -> None:

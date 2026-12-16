@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 FORMAT_VERSION = "1"
-_COLUMNS = {"os": 7, "app": 7, "kb": 2, "source": 4}
+_COLUMNS = {"os": 7, "app": 7, "pkg": 11, "kb": 2, "source": 4}
 _TIMEOUT = 180
 
 
@@ -27,6 +27,22 @@ class App:
 
 
 @dataclass(frozen=True)
+class Package:
+    """Linux 패키지. 값의 뜻은 shared/INVENTORY-FORMAT.md에 있다."""
+
+    kind: str
+    name: str
+    version: str
+    architecture: str
+    source: str
+    source_version: str
+    module: str
+    vendor: str
+    origin: str
+    status: str
+
+
+@dataclass(frozen=True)
 class WindowsInfo:
     """Windows 판정에 쓰는 값."""
 
@@ -38,13 +54,28 @@ class WindowsInfo:
 
 
 @dataclass(frozen=True)
+class LinuxInfo:
+    """Linux 판정에 쓰는 값."""
+
+    id: str
+    version: str
+    kernel: str
+    architecture: str
+    name: str
+
+
+@dataclass(frozen=True)
 class Inventory:
-    """컴퓨터 한 대의 수집 결과."""
+    """컴퓨터 한 대의 수집 결과.
+
+    Windows는 ``apps``와 ``updates``를, Linux는 ``packages``를 쓴다.
+    """
 
     host: str
     collected_at: str
-    windows: WindowsInfo
+    system: WindowsInfo | LinuxInfo
     apps: tuple[App, ...]
+    packages: tuple[Package, ...]
     updates: frozenset[str]
     warnings: tuple[str, ...]
 
@@ -92,17 +123,18 @@ def parse_inventory(text: str) -> Inventory:
         raise InventoryError("행 수가 맞지 않습니다. 파일이 중간에 잘렸을 수 있습니다.")
     systems = [row for row in rows if row[0] == "os"]
     apps = tuple(App(*row[2:]) for row in rows if row[0] == "app")
-    if len(systems) != 1 or not apps or len(header.get("#host", [])) != 2:
-        raise InventoryError("운영체제나 프로그램 목록이 없습니다.")
+    packages = tuple(Package(*row[1:]) for row in rows if row[0] == "pkg")
+    if len(systems) != 1 or len(header.get("#host", [])) != 2:
+        raise InventoryError("운영체제나 컴퓨터 이름이 없습니다.")
+    system = _read_system(systems[0])
+    if not (apps if isinstance(system, WindowsInfo) else packages):
+        raise InventoryError("프로그램 목록이 없습니다.")
     warnings = tuple(
         f"{row[1]}에서 {row[3]}건을 읽지 못했습니다."
         for row in rows
         if row[0] == "source" and row[3] != "0"
     )
     host, collected_at = header["#host"]
-    windows = WindowsInfo(*systems[0][2:])
-    if not re.fullmatch(r"\d{1,6}\.\d{1,6}", windows.build):
-        raise InventoryError("Windows 빌드 번호의 형식이 다릅니다.")
     try:
         if datetime.fromisoformat(collected_at).tzinfo is None:
             raise InventoryError("수집 시각에 시간대가 없습니다.")
@@ -111,8 +143,20 @@ def parse_inventory(text: str) -> Inventory:
     return Inventory(
         host=host,
         collected_at=collected_at,
-        windows=windows,
+        system=system,
         apps=apps,
+        packages=packages,
         updates=frozenset(row[1] for row in rows if row[0] == "kb"),
         warnings=warnings,
     )
+
+
+def _read_system(row: list[str]) -> WindowsInfo | LinuxInfo:
+    if row[1] == "windows":
+        windows = WindowsInfo(*row[2:])
+        if not re.fullmatch(r"\d{1,6}\.\d{1,6}", windows.build):
+            raise InventoryError("Windows 빌드 번호의 형식이 다릅니다.")
+        return windows
+    if row[1] == "linux" and row[2]:
+        return LinuxInfo(*row[2:])
+    raise InventoryError("알 수 없는 운영체제입니다.")

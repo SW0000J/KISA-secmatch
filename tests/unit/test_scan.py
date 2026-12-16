@@ -16,7 +16,13 @@ import httpx
 import pytest
 
 from kisa_secmatch.feeds.http import FeedError, Fetcher
-from kisa_secmatch.inventory import App, Inventory, WindowsInfo
+from kisa_secmatch.inventory import (
+    App,
+    Inventory,
+    InventoryError,
+    WindowsInfo,
+    parse_inventory,
+)
 from kisa_secmatch.models import Verdict
 from kisa_secmatch.scan import Result, Scanner
 from kisa_secmatch.store import Store
@@ -30,7 +36,7 @@ CVE = "CVE-2026-1000"
 
 def inventory(*apps: App, build: str = "26100.10251") -> Inventory:
     info = WindowsInfo("24H2", build, "Client", "AMD64", "Windows 10 Pro")
-    return Inventory("PC", "2026-12-16T00:00:00Z", info, apps, frozenset(), ())
+    return Inventory("PC", "2026-12-16T00:00:00Z", info, apps, (), frozenset(), ())
 
 
 def table(*rows: tuple[str, str, str, str], fixed: str = "해결 버전") -> str:
@@ -203,6 +209,16 @@ def test_patched_products_have_no_findings(site: Site, store: Store) -> None:
         ("Node.js 22.23.5", 1),
         ("Windows 26100.10251", 2),
     ]
+
+
+def test_linux_inventory_is_refused_until_supported(site: Site, store: Store) -> None:
+    path = Path(__file__).resolve().parents[2] / "shared/examples/ubuntu.tsv"
+    linux = parse_inventory(path.read_text(encoding="utf-8"))
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(site)) as fetcher:
+        scanner = Scanner(fetcher, lambda _: None)
+        with pytest.raises(InventoryError, match="Linux"):
+            scanner.run(linux, today=date(2026, 12, 16), days=30)
+    assert not site.requests
 
 
 # 1. OSV가 끝 버전을 시작 버전으로 옮겨 적은 경우
