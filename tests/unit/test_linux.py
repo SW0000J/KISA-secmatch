@@ -16,10 +16,11 @@ import pytest
 from kisa_secmatch.feeds.http import Fetcher
 from kisa_secmatch.grype import GrypeError
 from kisa_secmatch.inventory import Inventory, LinuxInfo, Package, parse_inventory
-from kisa_secmatch.judge.linux import Source, select, to_sbom
+from kisa_secmatch.judge.linux import to_sbom
+from kisa_secmatch.judge.linux_packages import Source, select
 from kisa_secmatch.judge.package_versions import compare_deb, compare_rpm, highest
-from kisa_secmatch.models import Verdict
-from kisa_secmatch.report import group, render
+from kisa_secmatch.models import Finding, Verdict
+from kisa_secmatch.report import Step, group, render
 from kisa_secmatch.scan import Result, Scanner
 from kisa_secmatch.store import Store
 
@@ -85,6 +86,8 @@ KERNEL = deb("linux-modules-6.8.0-51-generic", "6.8.0-51.52", source="linux")
         # 저장소에서 빠진 오래된 버전
         ("", TEAM, Source.LIKELY),
         ("", "A <a@debian.org>", Source.LIKELY),
+        # Debian의 여러 팀은 debian.net의 메일링 리스트를 쓴다.
+        ("", "A <pkg-nginx@alioth-lists.debian.net>", Source.LIKELY),
         ("", "A <a@example.org>", Source.OTHER),
         ("", "A <a@evilubuntu.com>", Source.OTHER),
     ],
@@ -153,6 +156,20 @@ def test_rpm_source(system: LinuxInfo, vendor: str, expected: Source) -> None:
             ),
             ("linux-hwe-6.8", "6.8.0-51.52~22.04.1"),
         ),
+        (
+            LinuxInfo("debian", "12", "6.12.30+deb12-amd64", "", ""),
+            deb(
+                "linux-image-6.12.30+deb12-amd64",
+                "6.12.30-1~deb12u1",
+                source="linux-signed-6.12-amd64",
+            ),
+            ("linux-6.12", "6.12.30-1~deb12u1"),
+        ),
+        (
+            LinuxInfo("rocky", "9.5", "5.14.0-503.el9.x86_64+rt", "", ""),
+            rpm("kernel-rt-core", "0:5.14.0-503.el9", "kernel-5.14.0-503.el9.src.rpm"),
+            ("kernel", "5.14.0-503.el9"),
+        ),
         (UBUNTU, KERNEL, ("linux", "6.8.0-51.52")),
         (
             ROCKY,
@@ -170,27 +187,53 @@ def test_running_kernel_uses_original_name(
 ) -> None:
     targets, kernel = select(system, [package])
     assert [(item.name, item.version) for item in targets] == [expected]
-    assert kernel.found
+    assert kernel.name == expected[0]
 
 
-def test_other_kernels_are_not_compared() -> None:
+def test_other_kernels_and_tools_are_not_compared() -> None:
+    azure = LinuxInfo("ubuntu", "24.04", "6.8.0-1077-azure", "", "")
+    body = deb("linux-modules-6.8.0-1077-azure", "6.8.0-1077.83", source="linux-azure")
     packages = [
-        KERNEL,
-        deb("linux-modules-6.8.0-90-generic", "6.8.0-90.91", source="linux"),
-        deb("linux-headers-6.8.0-90", "6.8.0-90.91", source="linux"),
+        body,
+        deb("linux-modules-6.8.0-1061-azure", "6.8.0-1061.67", source="linux-azure"),
+        deb("linux-azure-tools-6.8.0-1061", "6.8.0-1061.67", source="linux-azure"),
+        deb("linux-azure", "6.8.0-1077.83", source="linux-meta-azure"),
         deb("linux-libc-dev", "6.8.0-90.91", source="linux"),
+        deb("bpftool", "7.1.0", source="linux"),
         deb("linux-firmware", "2024", source="linux-firmware"),
         deb("linux-base", "4.5", source="linux-base"),
     ]
-    targets, kernel = select(UBUNTU, packages)
+    targets, kernel = select(azure, packages)
     names = [item.package.name for item in targets]
-    assert names == [KERNEL.name, "linux-firmware", "linux-base"]
-    assert kernel.others == ("6.8.0-90-generic",)
+    assert names == [body.name, "linux-firmware", "linux-base"]
+    assert kernel.others == ("6.8.0-1061-azure",)
+
+
+def test_running_kernel_flavor_is_selected() -> None:
+    # RHEL 9 계열은 일반 커널과 실시간 커널의 버전이 같다.
+    system = LinuxInfo("rocky", "9.5", "5.14.0-503.el9.x86_64+rt", "", "")
+    source = "kernel-5.14.0-503.el9.src.rpm"
+    names = ("kernel-core", "kernel-rt-core")
+    packages = [rpm(name, "0:5.14.0-503.el9", source) for name in names]
+    targets, _ = select(system, packages)
+    assert [item.package.name for item in targets] == ["kernel-rt-core"]
+
+
+def test_kernel_meta_package_is_not_another_kernel() -> None:
+    system = LinuxInfo("debian", "12", "6.12.30+deb12-amd64", "", "")
+    source = "linux-signed-6.12-amd64"
+    packages = [
+        deb("linux-image-6.12.30+deb12-amd64", "6.12.30-1~deb12u1", source=source),
+        deb("linux-image-6.12-amd64", "6.12.30-1~deb12u1", source=source),
+    ]
+    targets, kernel = select(system, packages)
+    assert len(targets) == 1
+    assert kernel.others == ()
 
 
 def test_missing_kernel_package_is_reported() -> None:
     _, kernel = select(UBUNTU, [deb("bash")])
-    assert not kernel.found
+    assert not kernel.name
 
 
 # Grype 결과
@@ -203,6 +246,7 @@ class FakeGrype:
         # {원본 이름: (CVE, 수정 버전 또는 ""), 이보다 낮은 버전만 취약}
         self.affected = affected
         self.probe = True
+        self.kernel = True
         self.change: Callable[[dict[str, Any]], Any] = lambda document: document
         self.alerts: list[Any] = []
         self.packages: list[dict[str, Any]] = []
@@ -215,7 +259,8 @@ class FakeGrype:
             source = metadata.get("source") or metadata["sourceRpm"].rsplit("-", 2)[0]
             compare = compare_deb if item["type"] == "deb" else compare_rpm
             if item["id"].startswith("kisa-secmatch"):
-                if self.probe:
+                known = self.kernel if "kernel" in item["id"] else self.probe
+                if known:
                     matches.append(match(item["id"], "CVE-2000-0001", "1"))
                 continue
             cve, fixed = self.affected.get(source, ("", ""))
@@ -348,7 +393,9 @@ def test_declined_fix_is_explained(tmp_path: Path) -> None:
 def test_unfixed_package_is_affected(tmp_path: Path) -> None:
     result = scan(tmp_path, FakeGrype(bash=(CVE, "")), deb("bash"), KERNEL)
     assert verdicts(result) == [("bash", Verdict.AFFECTED, "")]
-    assert "아직 수정 버전을 내지 않았습니다" in render(result, datetime.now(UTC))
+    page = render(result, datetime.now(UTC))
+    assert "0개 제품에 업데이트가 필요합니다" in page
+    assert "배포판이 아직 고치지 않음" in page
 
 
 @pytest.mark.parametrize("version", ["1.27.3-1~noble", "0.9-1~noble"])
@@ -428,7 +475,125 @@ def test_missing_notices_are_not_safe(tmp_path: Path) -> None:
 
 def test_unknown_running_kernel_needs_check(tmp_path: Path) -> None:
     result = scan(tmp_path, FakeGrype(), deb("bash"))
-    assert "커널" in result.findings[0].reason
+    assert "패키지를 찾지 못함" in result.findings[0].reason
+
+
+def test_kernel_without_data_needs_check(tmp_path: Path) -> None:
+    # 배포판 자료는 있지만 FIPS 커널처럼 이 종류의 커널만 없는 경우
+    grype = FakeGrype()
+    grype.kernel = False
+    result = scan(tmp_path, grype, deb("bash"), KERNEL)
+    assert [f.verdict for f in result.findings] == [Verdict.CHECK]
+    assert "자료가 없음" in result.findings[0].reason
+
+
+@pytest.mark.parametrize(
+    ("name", "product", "expected"),
+    [
+        ("postgresql-17", "PostgreSQL", True),
+        ("nginx", "NGINX Open Source", True),
+        ("apache2", "Apache HTTP Server", True),
+        ("php8.3", "PHP 8.3", True),
+        ("docker-ce", "Docker Engine", True),
+        ("nginx", "다른 제품", False),
+        ("git", "GitLab CE/EE", False),
+    ],
+)
+def test_external_package_is_linked_to_notice_by_name(
+    tmp_path: Path, name: str, product: str, expected: bool
+) -> None:
+    package = deb(name, "8.0-1~pgdg", origin="Other/stable/noble", vendor="A <a@b.c>")
+    answer = notice_site(product)
+    result = scan(tmp_path, FakeGrype(), package, KERNEL, answer=answer)
+    assert [f.verdict for f in result.findings] == [Verdict.CHECK] * expected
+    assert "버전을 비교하지 못함" in render(result, datetime.now(UTC))
+
+
+def notice_site(product: str) -> Callable[[httpx.Request], httpx.Response]:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("/view.do"):
+            return site(request)
+        names = ("취약점", "제품명", "영향받는 버전", "해결 버전")
+        head = "".join(f"<th>{name}</th>" for name in names)
+        row = f"<td>{CVE}</td><td>{product}</td><td>9.0 미만</td><td>9.0</td>"
+        rows = f"<table><tr>{head}</tr><tr>{row}</tr></table>"
+        body = f'<div class="content_html">{rows}</div>'
+        return httpx.Response(200, text=f'<input name="nttId" value="7">{body}')
+
+    return answer
+
+
+def test_external_package_found_by_grype_is_not_repeated(tmp_path: Path) -> None:
+    grype = FakeGrype(nginx=(CVE, "9.0"))
+    nginx = deb("nginx", "8.0", origin="nginx/stable/noble", vendor="N <n@f5.com>")
+    result = scan(tmp_path, grype, nginx, KERNEL, answer=notice_site("nginx"))
+    assert [(f.product, f.cve) for f in result.findings] == [("nginx", CVE)]
+
+
+def test_compared_version_is_used_before_lowest(tmp_path: Path) -> None:
+    def change(document: dict[str, Any]) -> dict[str, Any]:
+        document["matches"].reverse()
+        return document
+
+    grype = FakeGrype(bash=(CVE, "2.0"))
+    grype.change = change
+    result = scan(tmp_path, grype, deb("bash", origin=""), KERNEL)
+    assert [f.verdict for f in result.findings] == [Verdict.AFFECTED]
+
+
+def test_version_of_unfinished_fix_is_not_shown(tmp_path: Path) -> None:
+    def change(document: dict[str, Any]) -> dict[str, Any]:
+        item = match("0", CVE, "2.0")
+        item["vulnerability"]["fix"]["state"] = "not-fixed"
+        document["matches"].append(item)
+        return document
+
+    grype = FakeGrype()
+    grype.change = change
+    result = scan(tmp_path, grype, deb("bash"), KERNEL)
+    assert verdicts(result) == [("bash", Verdict.AFFECTED, "")]
+
+
+def test_partly_fixed_package_is_labeled() -> None:
+    fixed, waiting = (
+        Finding("a", "1.0", CVE, Verdict.AFFECTED, "", (), fix=fix, packaging="deb")
+        for fix in ("1.1", "")
+    )
+    assert group([fixed, waiting], Verdict.AFFECTED)[0].steps == [
+        Step("일부 해결", "1.1", 1)
+    ]
+
+
+def test_unknown_maintainer_shows_possible_fix(tmp_path: Path) -> None:
+    # dnsmasq처럼 담당자가 개인 주소인 배포판 패키지
+    grype = FakeGrype(dnsmasq=(CVE, "2.90-2ubuntu0.1"))
+    package = deb("dnsmasq", "2.90-2build2", origin="", vendor="S <s@example.org>")
+    result = scan(tmp_path, grype, package, KERNEL)
+    assert [f.verdict for f in result.findings] == [Verdict.CHECK]
+    assert "2.90-2ubuntu0.1 이상" in result.findings[0].reason
+
+
+def test_external_packages_are_not_counted_as_upgradable(tmp_path: Path) -> None:
+    grype = FakeGrype(nginx=("CVE-2026-3000", "2.0"))
+    nginx = deb("nginx", "1.0", origin="nginx/stable/noble", vendor="N <n@f5.com>")
+    assert scan(tmp_path, grype, nginx, KERNEL).coverage.other == 0
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [("UbuntuESM/jammy-infra-security/noble", True), (NOBLE, False)],
+)
+def test_extended_support_is_passed(
+    tmp_path: Path, origin: str, expected: bool
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def grype(body: bytes) -> bytes:
+        sent.append(json.loads(body)["distro"])
+        return FakeGrype()(body)
+
+    scan(tmp_path, grype, deb("bash", origin=origin), KERNEL)
+    assert sent[0]["extendedSupport"] is expected
 
 
 def test_ended_distribution_is_reported(tmp_path: Path) -> None:
@@ -460,8 +625,11 @@ def test_advisory_number_uses_related_cve(tmp_path: Path) -> None:
 def test_module_and_epoch_are_passed() -> None:
     text = (ROOT / "shared/examples/rocky.tsv").read_text(encoding="utf-8")
     inventory = parse_inventory(text)
-    targets, _ = select(ROCKY, inventory.packages)
-    _, openssl, nodejs = json.loads(to_sbom(ROCKY, targets))["artifacts"]
+    targets, kernel = select(ROCKY, inventory.packages)
+    body = json.loads(to_sbom(ROCKY, targets, kernel))
+    probe, openssl, nodejs = body["artifacts"]
+    # 빈 문자열은 "모듈이 아님"이라는 뜻이라 모듈의 취약점이 빠진다.
+    assert probe["metadata"]["modularityLabel"] is None
     assert openssl["metadata"]["epoch"] == 1
     assert openssl["metadata"]["sourceRpm"] == "openssl-3.2.2-6.el9_5.src.rpm"
     assert nodejs["metadata"]["modularityLabel"].startswith("nodejs:20:")

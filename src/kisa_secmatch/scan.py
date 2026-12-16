@@ -20,13 +20,13 @@ from kisa_secmatch.judge.apps import (
 )
 from kisa_secmatch.judge.linux import (
     LinuxError,
-    Source,
     count_others,
+    external_notices,
     read_report,
-    select,
     to_findings,
     to_sbom,
 )
+from kisa_secmatch.judge.linux_packages import Source, select
 from kisa_secmatch.judge.windows import judge_windows, msrc_product_name
 from kisa_secmatch.models import (
     Coverage,
@@ -151,6 +151,7 @@ class Scanner:
         self, inventory: Inventory, system: LinuxInfo, notices: Iterable[Notice]
     ) -> list[tuple[str, list[Finding]]]:
         """패키지 목록을 Grype로 비교하고 KISA 공지에 나온 것만 남긴다."""
+        notices = list(notices)
         targets, kernel = select(system, inventory.packages)
         known: dict[str, list[Notice]] = {}
         for notice in notices:
@@ -164,32 +165,38 @@ class Scanner:
         try:
             if self._grype is None:
                 raise GrypeError("Grype가 준비되지 않았습니다.")
-            report = read_report(self._grype(to_sbom(system, targets)), targets)
+            body = self._grype(to_sbom(system, targets, kernel))
+            report = read_report(body, targets)
         except (GrypeError, LinuxError) as error:
             self._coverage.errors.append(str(error))
             return [(system.name, [_system_check(system, str(error))])]
         findings = to_findings(report.matches, known, self._kev)
-        if not kernel.found:
+        findings += external_notices(targets, notices, findings)
+        if not kernel.name:
             reason = f"실행 중인 커널({kernel.running})의 패키지를 찾지 못함"
             findings.append(_system_check(system, reason))
-        elif kernel.others:
+        elif not report.kernel:
+            reason = f"실행 중인 커널({kernel.running})의 취약점 자료가 없음"
+            findings.append(_system_check(system, reason))
+        if kernel.name and kernel.others:
             self._coverage.notes.append(
                 f"실행 중인 커널 {kernel.running}만 비교했습니다. 함께 설치된 커널"
                 f"({', '.join(kernel.others)})이 더 새 버전이면 재부팅해야 적용됩니다."
             )
         if report.ended:
             self._coverage.errors.append(
-                "지원이 끝난 배포판이라 새 취약점이 자료에 없을 수 있습니다."
+                "지원이 끝난 배포판이라 커널을 비롯한 새 취약점이 자료에 없을 수 "
+                "있습니다. Ubuntu는 Ubuntu Pro에 수정 버전이 있을 수 있습니다."
             )
         if all(item.source is not Source.DISTRO for item in targets):
             self._coverage.errors.append(
-                "배포판에서 받은 패키지를 하나도 확인하지 못했습니다. Ubuntu와 Debian은 "
-                "서버에서 apt update를 한 뒤 다시 수집하세요."
+                "배포판에서 받은 패키지를 하나도 확인하지 못했습니다. Ubuntu와 Debian에서 "
+                "패키지 목록이 비어 있으면 apt update를 한 뒤 다시 수집하세요."
             )
         other, fixable = count_others(report.matches, known)
         self._coverage.other, self._coverage.other_fixable = other, fixable
         self._coverage.notes.append(f"Grype 취약점 자료 기준 시각: {report.built}")
-        name = f"{system.name} 패키지 {len(targets)}개"
+        name = f"{system.name} 패키지 {len(targets) - len(outside)}개"
         return [(name, findings)]
 
     def _result(

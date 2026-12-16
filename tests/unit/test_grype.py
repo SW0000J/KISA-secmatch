@@ -127,12 +127,38 @@ def test_user_settings_are_not_passed(
     grype.update()
     grype.scan(b"{}")
     for _, options in runs.calls:
-        assert not {"GRYPE_ONLY_FIXED", "XDG_CONFIG_HOME", "PATH"} & set(options["env"])
-        assert options["env"]["HOME"] == options["cwd"]
+        assert not {"GRYPE_ONLY_FIXED", "PATH"} & set(options["env"])
+        for name in ("HOME", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "TMPDIR"):
+            assert options["env"][name] == options["cwd"]
         assert options["env"]["GRYPE_CHECK_FOR_APP_UPDATE"] == "false"
         upper = {name.upper(): text for name, text in options["env"].items()}
         assert upper["HTTPS_PROXY"] == "http://proxy.example:3128"
     assert [command[1] for command, _ in runs.calls][0] == "db"
+
+
+def test_program_is_run_from_verified_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 확인한 뒤에 원래 파일이 바뀌어도 확인한 복사본을 실행한다.
+    body = packed("zip")
+    use_build(monkeypatch, body)
+    runs = Runs()
+    monkeypatch.setattr(subprocess, "run", runs)
+    grype = Grype(tmp_path)
+    grype.install(serve(body))
+    grype.scan(b"{}")
+    command, options = runs.calls[0]
+    assert Path(command[0]).parent == Path(options["cwd"])
+
+
+def test_leftover_database_is_removed_at_start(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "grype/db").mkdir(parents=True)
+    (tmp_path / "grype/db/vulnerability.db").write_bytes(b"x")
+    missing = str(tmp_path / "missing.tsv")
+    main(["--inventory", missing, "--data", str(tmp_path), "--no-open"])
+    assert not (tmp_path / "grype/db").exists()
 
 
 def test_failed_run_is_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

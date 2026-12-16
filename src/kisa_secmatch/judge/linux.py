@@ -6,72 +6,31 @@ Grype는 자료에 없는 배포판이나 이름이 다른 패키지를 오류 �
 
 import json
 import re
-from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
-from kisa_secmatch.inventory import LinuxInfo, Package
+from kisa_secmatch.inventory import LinuxInfo
+from kisa_secmatch.judge.linux_packages import (
+    Kernel,
+    Source,
+    Target,
+    uses_extended_support,
+)
 from kisa_secmatch.models import Evidence, Finding, Notice, Outcome, Status, Verdict
 
 # 어느 배포판에나 있고 취약점이 계속 나온 패키지. 버전을 0으로 넣으면 반드시 취약으로
 # 나와야 한다. 나오지 않으면 Grype에 이 배포판의 자료가 없는 것이다.
 _PROBE = "openssl"
 _PROBE_ID = "kisa-secmatch-probe"
+_KERNEL_ID = "kisa-secmatch-kernel"
 _ANY = ":any"
 
-_DEB_ORIGINS = {
-    "ubuntu": {"Ubuntu", "UbuntuESM", "UbuntuESMApps"},
-    "debian": {"Debian", "Debian-Security"},
-}
-_DEB_MAINTAINER = {
-    "ubuntu": re.compile(r"@([\w.-]+\.)?(ubuntu\.com|debian\.org)>?$"),
-    "debian": re.compile(r"@([\w.-]+\.)?debian\.org>?$"),
-}
-_RPM_VENDORS = {
-    "rocky": {"Rocky", "Rocky Enterprise Software Foundation"},
-    "almalinux": {"AlmaLinux"},
-    "rhel": {"Red Hat, Inc."},
-}
-# 버전 체계가 달라 배포판의 수정 버전과 비교할 수 없는 저장소.
-_OTHER_SUITE = re.compile(r"backports|proposed|experimental")
-_KERNEL_DEB = re.compile(
-    r"linux-(?:image|modules|modules-extra)(?:-unsigned)?-(\d.*)", re.ASCII
-)
-_KERNEL_RPM = re.compile(r"kernel(?:-rt|-64k)?(?:-core|-modules|-modules-core)?")
-# 커널과 원본이 같지만 실행되는 커널이 아닌 머리글과 도구.
-_KERNEL_TOOLS = re.compile(
-    r"linux-(headers|tools|cloud-tools|libc-dev|doc|source|kbuild|buildinfo)\b.*"
-)
-_KERNEL_SOURCE_RPM = re.compile(r"kernel(-rt|-64k)?-\d.*")
-_SOURCE_RPM = re.compile(r"(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm")
-_ARCH = {"amd64", "arm64", "i386", "armhf", "ppc64el", "s390x", "riscv64"}
 _CVE = re.compile(r"CVE-\d{4}-\d{4,7}")
 
 
 class LinuxError(Exception):
     """Grype의 결과를 해석하지 못했다."""
-
-
-class Source(Enum):
-    """패키지를 받은 곳."""
-
-    DISTRO = "배포판"
-    # 배포판 것으로 보이지만 저장소에서 이 버전을 찾지 못했다.
-    LIKELY = "배포판으로 보임"
-    OTHER = "외부"
-
-
-@dataclass(frozen=True)
-class Target:
-    """Grype로 비교할 패키지 하나."""
-
-    package: Package
-    source: Source
-    # 취약점 자료가 쓰는 원본 패키지의 이름과 버전. 화면에도 이 값을 쓴다.
-    name: str
-    version: str
 
 
 @dataclass(frozen=True)
@@ -89,126 +48,27 @@ class Match:
     by_version: bool
 
 
-@dataclass(frozen=True)
-class Kernel:
-    """실행 중인 커널과 설치된 커널."""
-
-    running: str
-    found: bool
-    others: tuple[str, ...]
-
-
-def select(
-    system: LinuxInfo, packages: Iterable[Package]
-) -> tuple[list[Target], Kernel]:
-    """비교할 패키지를 고르고 받은 곳을 정한다.
-
-    커널은 여러 개가 함께 설치되므로 실행 중인 것만 비교한다.
-    """
-    packages = list(packages)
-    codename = _codename(system, packages)
-    targets = []
-    found = False
-    others = set()
-    for package in packages:
-        release = _kernel_release(package)
-        if release is not None:
-            if release != system.kernel:
-                others.add(release)
-                continue
-            found = True
-        elif _is_kernel_tool(package):
-            continue
-        name, version = _source_name(package)
-        source = _source(system, package, codename)
-        targets.append(Target(package, source, name, version))
-    return targets, Kernel(system.kernel, found, tuple(sorted(others)))
-
-
-def _codename(system: LinuxInfo, packages: Iterable[Package]) -> str:
-    """이 서버의 배포판 이름(noble, bookworm)을 저장소에서 가장 많은 것으로 정한다."""
-    names = _DEB_ORIGINS.get(system.id, set())
-    found = Counter(
-        codename.split("-")[0]
-        for package in packages
-        for origin, _, codename in _origins(package)
-        if origin in names
-    )
-    return found.most_common(1)[0][0] if found else ""
-
-
-def _origins(package: Package) -> list[tuple[str, str, str]]:
-    """``Ubuntu/noble-security/noble`` 형식의 저장소 이름을 나눈다."""
-    parts = [item.split("/") for item in package.origin.split("|") if item]
-    return [(item[0], item[1], item[2]) for item in parts if len(item) == 3]
-
-
-def _source(system: LinuxInfo, package: Package, codename: str) -> Source:
-    if package.kind == "rpm":
-        known = package.vendor in _RPM_VENDORS.get(system.id, set())
-        return Source.DISTRO if known else Source.OTHER
-    names = _DEB_ORIGINS.get(system.id, set())
-    for origin, suite, name in _origins(package):
-        regular = not _OTHER_SUITE.search(f"{suite} {name}")
-        if origin in names and regular and name.split("-")[0] == codename:
-            return Source.DISTRO
-    maintainer = _DEB_MAINTAINER.get(system.id)
-    if not package.origin and maintainer and maintainer.search(package.vendor):
-        # 더 새로운 버전이 나오면 저장소 목록에서 빠지므로, 업데이트가 밀린 패키지는
-        # 저장소가 비어 있다. 이런 패키지를 빼면 정작 취약한 것을 놓친다.
-        return Source.LIKELY
-    return Source.OTHER
-
-
-def _source_name(package: Package) -> tuple[str, str]:
-    """취약점 자료가 쓰는 원본 패키지 이름과 버전을 구한다."""
-    if package.kind == "rpm":
-        # "perl-5.32.1-481.el9.src.rpm". 하위 패키지는 버전이 다를 수 있다.
-        match = _SOURCE_RPM.fullmatch(package.source)
-        if match:
-            return match.group(1), match.group(2)
-        return package.name, package.version
-    name, version = package.source or package.name, package.source_version
-    if name.startswith("linux-signed"):
-        # Debian과 Ubuntu는 서명한 커널을 다른 원본 이름으로 배포한다. 취약점 자료에는
-        # "linux"나 "linux-aws" 같은 원래 이름만 있다.
-        flavor = name.removeprefix("linux-signed").removeprefix("-")
-        name = f"linux-{flavor}" if flavor and flavor not in _ARCH else "linux"
-        version = package.version
-    return name, version or package.version
-
-
-def _kernel_release(package: Package) -> str | None:
-    """커널 본체 패키지면 ``uname -r``과 비교할 이름을 돌려준다."""
-    if package.kind == "deb":
-        match = _KERNEL_DEB.fullmatch(package.name)
-        return match.group(1) if match else None
-    if not _KERNEL_RPM.fullmatch(package.name):
-        return None
-    return f"{package.version.partition(':')[2]}.{package.architecture}"
-
-
-def _is_kernel_tool(package: Package) -> bool:
-    if package.kind == "deb":
-        same_source = package.source.startswith("linux")
-        return same_source and _KERNEL_TOOLS.fullmatch(package.name) is not None
-    return _KERNEL_SOURCE_RPM.fullmatch(package.source) is not None
-
-
-def to_sbom(system: LinuxInfo, targets: Sequence[Target]) -> bytes:
+def to_sbom(system: LinuxInfo, targets: Sequence[Target], kernel: Kernel) -> bytes:
     """Grype가 읽는 Syft JSON 형식으로 바꾼다."""
-    rpm = bool(targets) and targets[0].package.kind == "rpm"
-    items = [
-        _rpm(_PROBE_ID, _PROBE, "0:0-0", f"{_PROBE}-0-0.src.rpm", "", "")
-        if rpm
-        else _deb(_PROBE_ID, _PROBE, _PROBE, "0", "")
-    ]
+    kind = targets[0].package.kind if targets else "deb"
+    items = [_lowest(_PROBE_ID, kind, _PROBE)]
+    if kernel.name:
+        # 배포판 자료는 있어도 이 종류의 커널만 없을 수 있다.
+        items.append(_lowest(_KERNEL_ID, kind, kernel.name))
+    asked = set()
     for index, target in enumerate(targets):
         items.append(_item(str(index), target))
-        if target.source is not Source.DISTRO:
+        key = target.name, target.version
+        if target.source is not Source.DISTRO and key not in asked:
             # 배포판과 버전 체계가 다를 수 있다. 버전을 0으로 넣어 이 소프트웨어에
             # 알려진 취약점을 모두 찾고, 버전 비교 결과와 구분한다.
-            items.append(_item(f"{index}{_ANY}", target, lowest=True))
+            items.append(_lowest(f"{index}{_ANY}", kind, target.name))
+            asked.add(key)
+    distro = {
+        "id": system.id,
+        "versionID": system.version,
+        "extendedSupport": uses_extended_support(item.package for item in targets),
+    }
     document = {
         "artifacts": items,
         "artifactRelationships": [],
@@ -219,7 +79,7 @@ def to_sbom(system: LinuxInfo, targets: Sequence[Target]) -> bytes:
             "type": "directory",
             "metadata": {"path": "."},
         },
-        "distro": {"id": system.id, "versionID": system.version},
+        "distro": distro,
         "descriptor": {"name": "kisa-secmatch", "version": "0"},
         "schema": {
             "version": "16.0.0",
@@ -229,17 +89,22 @@ def to_sbom(system: LinuxInfo, targets: Sequence[Target]) -> bytes:
     return json.dumps(document).encode()
 
 
-def _item(key: str, target: Target, *, lowest: bool = False) -> dict[str, Any]:
+def _item(key: str, target: Target) -> dict[str, Any]:
     package = target.package
+    arch = package.architecture
     if package.kind == "deb":
-        version = "0" if lowest else target.version
-        return _deb(key, package.name, target.name, version, package.architecture)
-    version, source = package.version, package.source
-    if lowest:
-        version, source = "0:0-0", f"{target.name}-0-0.src.rpm"
+        return _deb(key, package.name, target.name, target.version, arch)
     return _rpm(
-        key, package.name, version, source, package.architecture, package.module
+        key, package.name, package.version, package.source, arch, package.module
     )
+
+
+def _lowest(key: str, kind: str, name: str) -> dict[str, Any]:
+    """이 원본 패키지에 알려진 취약점이 모두 나오도록 가장 낮은 버전으로 만든다."""
+    if kind == "deb":
+        return _deb(key, name, name, "0", "")
+    # 모듈을 빈 문자열로 넘기면 "모듈이 아님"으로 보아 모듈의 취약점이 빠진다.
+    return _rpm(key, name, "0:0-0", f"{name}-0-0.src.rpm", "", None)
 
 
 def _deb(key: str, name: str, source: str, version: str, arch: str) -> dict[str, Any]:
@@ -255,7 +120,7 @@ def _deb(key: str, name: str, source: str, version: str, arch: str) -> dict[str,
 
 
 def _rpm(
-    key: str, name: str, version: str, source: str, arch: str, module: str
+    key: str, name: str, version: str, source: str, arch: str, module: str | None
 ) -> dict[str, Any]:
     epoch, _, rest = version.rpartition(":")
     number, _, release = rest.partition("-")
@@ -296,6 +161,8 @@ class Report:
     """Grype 결과에서 읽은 값."""
 
     matches: tuple[Match, ...]
+    # 실행 중인 커널의 자료가 있는지 여부.
+    kernel: bool
     ended: bool
     built: str
 
@@ -309,11 +176,14 @@ def read_report(body: bytes, targets: Sequence[Target]) -> Report:
     try:
         document = json.loads(body)
         matches = []
-        probed = False
+        probed = kernel = False
         for item in document["matches"]:
             key = str(item["artifact"]["id"])
             if key == _PROBE_ID:
                 probed = True
+                continue
+            if key == _KERNEL_ID:
+                kernel = True
                 continue
             target = targets[int(key.removesuffix(_ANY))]
             for cve in _cves(item):
@@ -334,7 +204,7 @@ def read_report(body: bytes, targets: Sequence[Target]) -> Report:
         raise LinuxError(f"Grype 결과의 형식이 예상과 다릅니다: {error}") from error
     if not probed:
         raise LinuxError("Grype에 이 배포판 버전의 취약점 자료가 없습니다.")
-    return Report(tuple(matches), bool(alerts), built)
+    return Report(tuple(matches), kernel, bool(alerts), built)
 
 
 def _cves(item: Mapping[str, Any]) -> list[str]:
@@ -399,11 +269,7 @@ def _finding(
         reason = f"{match.fixed} 미만" if match.fixed else f"배포판이 {waiting}"
     else:
         status = Status.UNKNOWN
-        reason = (
-            "배포판이 아닌 곳에서 받은 패키지라 버전을 비교하지 못함"
-            if source is Source.OTHER
-            else "배포판 저장소에서 설치된 버전을 찾지 못해 확인하지 못함"
-        )
+        reason = _unsure_reason(match)
     return Finding(
         product=match.target.name,
         installed=match.target.version,
@@ -419,12 +285,84 @@ def _finding(
     )
 
 
+def _unsure_reason(match: Match) -> str:
+    if match.target.source is not Source.OTHER:
+        return "배포판 저장소에서 설치된 버전을 찾지 못해 확인하지 못함"
+    if match.by_version and match.fixed and not match.target.package.origin:
+        return f"받은 곳을 확인하지 못함. 배포판 패키지라면 {match.fixed} 이상이 필요함"
+    return "배포판이 아닌 곳에서 받은 패키지라 버전을 비교하지 못함"
+
+
+# 패키지 이름과 KISA 공지의 제품 이름이 다른 것.
+_PRODUCT_WORDS = {
+    "apache2": "apache http",
+    "httpd": "apache http",
+    "containerd.io": "containerd",
+    "docker-ce": "docker",
+    "gitlab": "gitlab",
+    "google-chrome": "chrome",
+    "kube": "kubernetes",
+    "mongodb": "mongodb",
+}
+
+
+def external_notices(
+    targets: Iterable[Target], notices: Iterable[Notice], found: Iterable[Finding]
+) -> list[Finding]:
+    """외부에서 받은 패키지와 이름이 같은 제품의 공지를 알린다.
+
+    외부 패키지는 배포판 자료에 이름이나 버전이 없어 Grype로 찾지 못할 수 있다.
+    """
+    notices = list(notices)
+    known = {(item.product, item.installed, item.cve) for item in found}
+    results = []
+    outside = {
+        (item.name, item.version): item
+        for item in targets
+        if item.source is Source.OTHER
+    }
+    for (name, version), target in outside.items():
+        pattern = _product_pattern(name)
+        for notice in notices:
+            rows = [row for row in notice.rows if pattern.search(row.product)]
+            cves = {cve for row in rows for cve in row.cves or notice.cves}
+            if not rows or (cves and all((name, version, c) in known for c in cves)):
+                continue
+            reason = (
+                "배포판이 아닌 곳에서 받은 패키지와 이름이 같은 제품의 공지임. "
+                "공지의 버전과 직접 비교해야 함"
+            )
+            results.append(
+                Finding(
+                    product=name,
+                    installed=version,
+                    cve="",
+                    verdict=Verdict.CHECK,
+                    reason=reason,
+                    evidence=(),
+                    notices=(notice,),
+                    packaging=target.package.kind,
+                )
+            )
+    return results
+
+
+def _product_pattern(name: str) -> re.Pattern[str]:
+    words = [word for key, word in _PRODUCT_WORDS.items() if name.startswith(key)]
+    # "postgresql-17", "php8.3"에서 버전을 뺀다.
+    word = words[0] if words else re.sub(r"[-.]?\d[\d.]*$", "", name) or name
+    return re.compile(
+        rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", re.IGNORECASE | re.ASCII
+    )
+
+
 def count_others(matches: Iterable[Match], known: Iterable[str]) -> tuple[int, int]:
     """KISA 공지에 없는 취약점의 수와 그중 수정 버전이 있는 수를 센다."""
     known = set(known)
     found: dict[tuple[str, str], bool] = {}
     for match in matches:
-        if match.by_version and match.cve not in known:
+        distro = match.target.source is not Source.OTHER
+        if distro and match.by_version and match.cve not in known:
             key = (match.target.name, match.cve)
             found[key] = found.get(key, False) or bool(match.fixed)
     return len(found), sum(found.values())

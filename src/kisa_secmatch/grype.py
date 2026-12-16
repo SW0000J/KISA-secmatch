@@ -15,6 +15,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.request import getproxies
 
 import httpx
 
@@ -28,7 +29,11 @@ _NEEDED_SPACE = 5 * 1024**3
 
 # 사내망에서 자료를 받는 데 필요한 값.
 _KEPT = {"SYSTEMROOT", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE"}
-_HOMES = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR")
+# 설정 파일과 임시 파일을 찾는 곳. 모두 빈 임시 폴더로 바꾼다.
+_HOMES = (
+    *("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"),
+    *("XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_CACHE_HOME", "XDG_DATA_HOME"),
+)
 
 
 class GrypeError(Exception):
@@ -121,13 +126,13 @@ class Grype:
         return not self._database.exists()
 
     def _run(self, arguments: list[str], *, timeout: int) -> bytes:
-        self._verify()
         # 실행한 사람의 설정 파일과 환경 변수에는 취약점을 숨기는 규칙이 있을 수 있다.
         # 빈 폴더에서 필요한 값만 넘겨 실행한다.
         with tempfile.TemporaryDirectory(prefix="kisa-secmatch-") as home:
+            program = self._verified_copy(Path(home))
             try:
                 result = subprocess.run(  # noqa: S603 - 해시를 확인한 파일과 정해진 인자
-                    [str(self._program), *arguments],
+                    [str(program), *arguments],
                     capture_output=True,
                     cwd=home,
                     env=self._environment(home),
@@ -145,7 +150,14 @@ class Grype:
         kept = {
             name: text for name, text in os.environ.items() if name.upper() in _KEPT
         }
+        # Go 프로그램은 Windows 설정에만 적힌 프록시를 읽지 못한다.
+        proxies = {
+            f"{kind.upper()}_PROXY": address
+            for kind, address in getproxies().items()
+            if kind in {"http", "https"}
+        }
         return {
+            **proxies,
             **kept,
             **dict.fromkeys(_HOMES, home),
             "GRYPE_DB_CACHE_DIR": str(self._database),
@@ -154,15 +166,29 @@ class Grype:
             "GRYPE_CHECK_FOR_APP_UPDATE": "false",
         }
 
-    def _verify(self) -> None:
-        """받은 뒤에 프로그램이 바뀌지 않았는지 실행할 때마다 확인한다."""
+    def _verified_copy(self, folder: Path) -> Path:
+        """본인만 쓸 수 있는 폴더에 복사한 뒤 그 복사본의 해시를 확인한다.
+
+        원래 자리에서 확인하면 확인과 실행 사이에 다른 파일로 바뀔 수 있다.
+        """
+        copy = folder / self._program.name
         try:
-            with self._program.open("rb") as file:
+            shutil.copy2(self._program, copy)
+            with copy.open("rb") as file:
                 found = hashlib.file_digest(file, "sha256").hexdigest()
         except OSError as error:
             raise GrypeError(f"Grype 프로그램을 읽지 못했습니다: {error}") from error
         if found != self._build.program_sha256:
-            raise GrypeError(f"Grype 프로그램의 SHA-256이 다릅니다: {found}")
+            raise GrypeError(
+                "Grype 프로그램의 SHA-256이 다릅니다. --install-grype로 다시 설치하세요: "
+                f"{found}"
+            )
+        return copy
+
+
+def remove_leftover(folder: Path) -> None:
+    """점검이 강제로 끝나 남은 취약점 자료를 지운다."""
+    shutil.rmtree(folder / "db", ignore_errors=True)
 
 
 def _download(url: str, transport: httpx.BaseTransport | None) -> bytes:

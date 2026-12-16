@@ -36,9 +36,9 @@ class Group:
     notices: list[Notice]
 
     @property
-    def linux(self) -> bool:
-        """Linux 패키지인지 확인한다."""
-        return bool(self.findings[0].packaging)
+    def waiting(self) -> bool:
+        """배포판이 아직 고치지 않아 업데이트할 수 없는 패키지인지 확인한다."""
+        return bool(self.findings[0].packaging) and not self.steps
 
     @property
     def exploited(self) -> int:
@@ -122,9 +122,11 @@ def render(result: Result, now: datetime) -> str:
     )
     environment.filters["safe_url"] = safe_url
     collected = datetime.fromisoformat(result.inventory.collected_at)
+    affected = group(result.findings, Verdict.AFFECTED)
     return environment.get_template("report.html").render(
         result=result,
-        affected=group(result.findings, Verdict.AFFECTED),
+        affected=[item for item in affected if not item.waiting],
+        waiting=[item for item in affected if item.waiting],
         check=group(result.findings, Verdict.CHECK),
         created=_local(now),
         collected=_local(collected),

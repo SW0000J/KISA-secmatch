@@ -10,7 +10,7 @@ from pathlib import Path
 
 from kisa_secmatch.feeds.http import DAY, Fetcher
 from kisa_secmatch.feeds.kisa import KNVD_SAVED
-from kisa_secmatch.grype import VERSION, Grype, GrypeError
+from kisa_secmatch.grype import VERSION, Grype, GrypeError, remove_leftover
 from kisa_secmatch.inventory import (
     InventoryError,
     LinuxInfo,
@@ -72,6 +72,7 @@ def _parser() -> argparse.ArgumentParser:
 def _scan(args: argparse.Namespace) -> int:
     data: Path = args.data.resolve()
     data.mkdir(parents=True, exist_ok=True)
+    remove_leftover(data / "grype")
     source: Path | None = args.inventory
     if source is None:
         source = data / "kisa-sec-inventory.tsv"
@@ -131,17 +132,20 @@ def _prepare_grype(data: Path, *, install: bool) -> Callable[[bytes], bytes]:
 
 
 def _summary(result: Result) -> None:
+    affected = group(result.findings, Verdict.AFFECTED)
     print("\n업데이트 필요")
-    for item in group(result.findings, Verdict.AFFECTED):
+    for item in affected:
+        if item.waiting:
+            continue
         print(f"  {item.product} {item.installed}: 취약점 {len(item.findings)}건")
         for step in item.steps:
             print(f"    {step.label}: {step.version} 이상 ({step.solved}건 해결)")
         if not item.steps:
-            print(
-                "    배포판이 아직 수정 버전을 내지 않음"
-                if item.linux
-                else "    자료에 수정 버전이 없음. 제조사의 최신 버전 확인"
-            )
+            print("    자료에 수정 버전이 없음. 제조사의 최신 버전 확인")
+    if waiting := [item for item in affected if item.waiting]:
+        print("배포판이 아직 고치지 않음")
+        for item in waiting:
+            print(f"  {item.product} {item.installed} ({len(item.findings)}건)")
     print("확인 필요")
     for item in group(result.findings, Verdict.CHECK):
         print(f"  {item.product} {item.installed} ({len(item.findings)}건)")
