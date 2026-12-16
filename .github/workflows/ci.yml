@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  pull_request:
+    # 제목만 고쳐도 제목 검사를 다시 한다.
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON: "3.12"
+  PYTHONUTF8: "1"
+
+jobs:
+  title:
+    name: PR 제목
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # 제목은 누구나 쓸 수 있는 값이다. 명령에 바로 넣지 않고 환경변수로 전달한다.
+      - run: uv run --locked cz check --message-length-limit 72 --message "$TITLE"
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+
+  lint:
+    name: 코드 검사
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --locked pre-commit run --all-files --show-diff-on-failure
+      - run: uv run --locked mypy
+
+  test:
+    name: 시험 (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Windows Server, os: windows-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --locked pytest
+
+  powershell:
+    name: PowerShell 검사
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          $found = @(Invoke-ScriptAnalyzer -Path collector -Recurse -Severity Warning, Error)
+          $found | Format-Table -AutoSize RuleName, Severity, ScriptName, Line, Message
+          if ($found.Count -gt 0) { exit 1 }

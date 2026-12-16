@@ -1,7 +1,7 @@
 default_install_hook_types: [pre-commit, commit-msg]
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
       - id: check-added-large-files
       - id: check-merge-conflict
@@ -14,12 +14,12 @@ repos:
         # 수집 결과의 빈 마지막 열은 탭으로 끝난다.
         exclude: \.tsv$
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.7
+    rev: 38633d9dcfcefeec97cfd6ca7d3466f08dd696d4  # frozen: v0.17.7
     hooks:
       - id: ruff-check
       - id: ruff-format
   - repo: https://github.com/commitizen-tools/commitizen
-    rev: v4.20.1
+    rev: 12a0e5b23a0f849f1977df7128985e163de11274  # frozen: v4.20.1
     hooks:
       - id: commitizen
         stages: [commit-msg]
