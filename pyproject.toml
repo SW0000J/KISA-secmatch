@@ -3,7 +3,10 @@ name = "kisa-secmatch"
 version = "0.1.0"
 description = "설치된 소프트웨어를 취약점 자료, KISA 보안공지와 비교하는 비공식 도구"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["httpx>=0.28", "jinja2>=3.1"]
+
+[project.scripts]
+kisa-secmatch = "kisa_secmatch.cli:main"
 
 [build-system]
 requires = ["hatchling"]
