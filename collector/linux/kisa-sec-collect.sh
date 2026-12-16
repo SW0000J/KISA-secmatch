@@ -52,7 +52,7 @@ find_origins() {
   apt-cache "$@" policy >sources 2>apt-stderr || return 1
   # 이름 형식이 맞는 것만 인자로 넘긴다.
   awk -F '\t' '$2 !~ /^.[nc]/ && $1 ~ /^[a-z0-9][a-z0-9+.:-]*$/ { print $1 }' packages |
-    xargs apt-cache "$@" policy >policy 2>>apt-stderr || return 1
+    xargs apt-cache "$@" policy >versions 2>>apt-stderr || return 1
   awk '
     function rest(  text, i) {
       text = $2
@@ -94,7 +94,7 @@ find_origins() {
       else list[package] = name[source]
     }
     END { for (package in list) print package "\t" list[package] }
-  ' sources policy >origins || return 1
+  ' sources versions >origins || return 1
   [ ! -s apt-stderr ]
 }
 
