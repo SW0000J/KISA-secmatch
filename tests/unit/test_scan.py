@@ -6,7 +6,7 @@
 
 import json
 from collections.abc import Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ from kisa_secmatch.inventory import (
     parse_inventory,
 )
 from kisa_secmatch.models import Verdict
+from kisa_secmatch.report import render
 from kisa_secmatch.scan import Result, Scanner
 from kisa_secmatch.store import Store
 
@@ -280,7 +281,7 @@ def test_branch_listed_only_for_other_cve_needs_agreement(
         (CVE, "Node.js", "24.22.0 이상 24.22.3 미만", "24.22.3"),
         ("CVE-2020-0001", "Node.js", "22.23.5 미만", "22.23.5"),
     )
-    site.cves[CVE] = node_cve(CVE, entry)
+    site.cves[CVE] = node_cve(CVE, entry, defaultStatus="unaffected")
     assert verdicts(run(site, store, NODE), "Node.js") == expected
 
 
@@ -467,7 +468,7 @@ def test_product_not_in_notices_is_listed_without_finding(
     )
 
 
-@pytest.mark.parametrize("path", ["list.do", "rss/security/info"])
+@pytest.mark.parametrize("path", ["list.do", "view.do", "rss/security/info"])
 def test_missing_notices_are_not_shown_as_no_match(
     site: Site, store: Store, path: str
 ) -> None:
@@ -478,10 +479,22 @@ def test_missing_notices_are_not_shown_as_no_match(
 
     with Fetcher(store, delay=0, transport=httpx.MockTransport(answer)) as fetcher:
         result = Scanner(fetcher, lambda _: None).run(
-            inventory(CHROME), today=date(2026, 12, 16), days=30
+            inventory(CHROME, HANCOM), today=date(2026, 12, 16), days=30
         )
     assert verdicts(result, "Google Chrome") == {Verdict.CHECK}
     assert result.coverage.errors
+    page = render(result, datetime.now(UTC))
+    assert "KISA 공지에 없음" not in page
+    assert "찾지 못함" not in page
+
+
+def test_missing_notice_is_reported_beside_safe_result(
+    site: Site, store: Store
+) -> None:
+    # 다른 취약점 하나가 안전하다고 해서 읽지 못한 공지까지 안전한 것은 아니다.
+    site.detail_page = "점검 중"
+    patched = App("한컴오피스 2022", "12.0.0.1", "Hancom", "machine32", "12.0.0.4426")
+    assert verdicts(run(site, store, patched), "한컴오피스") == {Verdict.CHECK}
 
 
 def test_known_cve_is_compared_without_list(site: Site, store: Store) -> None:

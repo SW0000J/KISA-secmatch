@@ -1,6 +1,7 @@
 """일반 프로그램의 취약점을 여러 자료로 판정한다."""
 
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 
 from kisa_secmatch.judge.parsing import Parsed, cve_ranges, kisa_ranges
 from kisa_secmatch.judge.ranges import evaluate
@@ -31,11 +32,13 @@ def kisa_evidence(
     rows = [row for row in own if cve in row.cves or not row.cves]
     if not rows:
         return None
-    outcome = _compare(version, _merge(rows))
+    merged = _merge(rows)
+    outcome = _compare(version, merged)
     others = _merge([row for row in own if row not in rows])
     if (
         outcome.status is Status.NO_DATA
         and outcome.before_start
+        and not any(item.in_major(version) for item in merged.ranges)
         and any(item.in_major(version) for item in others.ranges)
     ):
         # 이 계열을 살펴본 공지가 이 취약점에는 더 높은 계열만 적었다.
@@ -70,11 +73,17 @@ def cve_evidence(
             and outcome.status is not Status.AFFECTED
         ):
             outcome = Outcome(Status.UNKNOWN, "범위 밖도 영향받을 수 있다고 적혀 있음")
+        # 적지 않은 버전이 안전하다고 밝힌 자료만 "처음 생긴 버전"의 근거로 쓴다.
+        if (
+            outcome.status is Status.NO_DATA
+            and item.get("defaultStatus") != "unaffected"
+        ):
+            outcome = replace(outcome, before_start=False)
         outcomes.append(outcome)
     if not outcomes:
         return None
     order = [Status.AFFECTED, Status.UNKNOWN, Status.NO_DATA, Status.NOT_AFFECTED]
-    worst = min(outcomes, key=lambda item: order.index(item.status))
+    worst = min(outcomes, key=lambda o: (order.index(o.status), o.before_start))
     return Evidence("CVE 원본", worst.reason, _CVE_PAGE + cve, worst)
 
 

@@ -193,7 +193,12 @@ def fetch_notices(
     seen: set[str] = set()
     for page in range(1, _MAX_PAGES + 1):
         url = f"{_BOARD}/list.do?{_QUERY}&pageIndex={page}"
-        items = fetcher.get(url, max_age=DAY / 24, parse=parse_list)
+        try:
+            items = fetcher.get(url, max_age=DAY / 24, parse=parse_list)
+        except FeedError as error:
+            # 앞쪽에서 받은 공지로 찾은 취약점까지 버리지 않는다.
+            warn(f"보안공지 목록의 {page}쪽부터 받지 못했습니다: {error}")
+            break
         # 상단 고정 글은 모든 쪽에 반복되므로 처음 보는 글만 확인한다.
         fresh = [item for item in items if item[0] not in seen]
         seen.update(number for number, _, _ in items)

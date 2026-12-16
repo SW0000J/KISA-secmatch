@@ -34,6 +34,7 @@ _MSRC_PAGE = "https://msrc.microsoft.com/update-guide/vulnerability/"
 _MAX_FAILURES = 3
 _ORIGINALS = {"CVE 원본", "MSRC"}
 _NO_NAME = {"", "n/a", "unknown", "unspecified"}
+_INCOMPLETE = "공지 일부를 읽지 못해 빠진 취약점이 있을 수 있음 (위의 경고 참고)"
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,9 @@ class Compared:
 
     name: str
     count: int
+    # 비교하지 못한 공지나 확인할 항목이 있어 "찾지 못함"이라고 할 수 없다.
+    unsure: bool = False
+    windows: bool = False
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,7 @@ class Result:
     coverage: Coverage
     compared: list[Compared]
     notice_count: int
+    domestic_count: int
     days: int
 
 
@@ -82,6 +87,7 @@ class Scanner:
         self._coverage.errors.extend(inventory.warnings)
         installed, self._coverage.unmapped = match_apps(inventory, load_products())
 
+        known = len(self._coverage.errors)
         self._progress(f"KISA 보안공지 수집 (최근 {days}일, 처음에는 몇 분 걸림)")
         notices: list[Notice] = self._try(
             "KISA 보안공지",
@@ -90,6 +96,7 @@ class Scanner:
         )
         self._progress("KNVD, 실제 악용 목록 수집")
         domestic = fetch_knvd(self._fetcher, warn)
+        incomplete = len(self._coverage.errors) > known
         self._kev = self._try("실제 악용 목록", lambda: fetch_kev(self._fetcher), set())
 
         groups: list[tuple[str, list[Finding]]] = []
@@ -97,9 +104,9 @@ class Scanner:
             name = f"{item.product.name} {item.version_text}"
             self._progress(f"판정: {name}")
             found = self._judge_app(item, notices, domestic)
-            if not found and not (notices and domestic):
-                # 공지를 받지 못한 것을 "공지에 없음"으로 보이게 하지 않는다.
-                found = [_check(item, "KISA 공지를 받지 못해 비교하지 못함")]
+            if incomplete and all(f.verdict is Verdict.NOT_AFFECTED for f in found):
+                # 읽지 못한 공지가 이 제품의 것일 수 있다.
+                found.append(_check(item, _INCOMPLETE))
             groups.append((name, found))
         self._progress("판정: Windows (자료가 커서 시간이 걸림)")
         windows = self._judge_windows(system, inventory.updates, notices)
@@ -113,11 +120,16 @@ class Scanner:
             all(e.source not in _ORIGINALS for e in f.evidence) for f in safe
         )
         compared = [
-            Compared(name, sum(bool(f.evidence) for f in members))
+            Compared(
+                name,
+                sum(bool(f.evidence) for f in members),
+                unsure=any(f.verdict is Verdict.CHECK for f in members),
+                windows=members is windows,
+            )
             for name, members in groups
         ]
-        count = len(notices) + len(domestic)
-        return Result(inventory, shown, self._coverage, compared, count, days)
+        counts = len(notices), len(domestic)
+        return Result(inventory, shown, self._coverage, compared, *counts, days)
 
     def _try[T](self, name: str, action: Callable[[], T], default: T) -> T:
         try:

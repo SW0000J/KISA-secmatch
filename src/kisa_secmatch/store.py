@@ -50,15 +50,23 @@ class Store:
     def prune(self, max_age: float, keep: str) -> None:
         """``max_age``초 넘게 다시 받지 않은 응답을 지워 파일이 계속 커지지 않게 한다.
 
-        ``keep``으로 시작하는 주소는 다시 받을 수 없는 자료이므로 남긴다.
+        ``keep``으로 시작하는 주소는 다시 받을 수 없는 자료이므로 남긴다. 다른
+        프로그램이 쓰고 있으면 다음 실행에서 지운다.
         """
-        with self._db:
-            removed = self._db.execute(
-                "DELETE FROM responses WHERE fetched_at < ? AND substr(url, 1, ?) != ?",
-                (time.time() - max_age, len(keep), keep),
-            ).rowcount
-        if removed:
-            self._db.execute("VACUUM")
+        self._db.execute("PRAGMA busy_timeout = 1000")
+        try:
+            with self._db:
+                removed = self._db.execute(
+                    "DELETE FROM responses"
+                    " WHERE fetched_at < ? AND substr(url, 1, ?) != ?",
+                    (time.time() - max_age, len(keep), keep),
+                ).rowcount
+            if removed:
+                self._db.execute("VACUUM")
+        except sqlite3.OperationalError:
+            pass  # 정리하지 못해도 점검에는 영향이 없다.
+        finally:
+            self._db.execute("PRAGMA busy_timeout = 30000")
 
     def close(self) -> None:
         """DB를 닫는다."""

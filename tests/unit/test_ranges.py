@@ -486,6 +486,15 @@ def test_cve_all_versions_is_affected() -> None:
     assert evaluate(v("1.26.11"), parsed.ranges).status is AFFECTED
 
 
+def test_lower_single_version_hides_start() -> None:
+    # 21.3.0도 영향받으므로 24.0.0이 취약점이 처음 생긴 버전이라고 할 수 없다.
+    start = ("24.0.0 이상 24.5.0 미만", "")
+    assert evaluate(v("22.5.0"), kisa(start)).before_start
+    outcome = evaluate(v("22.5.0"), kisa(("21.3.0", ""), start))
+    assert outcome.status is NO_DATA
+    assert not outcome.before_start
+
+
 def test_version_before_start_is_not_safe_in_other_branch() -> None:
     entry = {"version": "3.13.0", "lessThan": "3.13.4", "status": "affected"}
     ranges = cve_ranges({"versions": [entry]}).ranges

@@ -1,5 +1,6 @@
 """수집 결과, 공지 해석, 결과 화면, 요청 처리 시험."""
 
+import sqlite3
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -267,7 +268,7 @@ def result(url: str, text: str) -> Result:
         (Evidence("KISA", text, url, outcome),),
     )
     coverage = Coverage(errors=[text], unmapped=[text])
-    return Result(parse_inventory(EXAMPLE), [finding], coverage, [], 1, 90)
+    return Result(parse_inventory(EXAMPLE), [finding], coverage, [], 1, 1, 90)
 
 
 def test_report_states_checked_period() -> None:
@@ -382,6 +383,42 @@ def test_notices_stop_after_period_despite_pinned_post(tmp_path: Path) -> None:
     assert [notice.id for notice in notices] == ["900", "103", "102"]
     assert requested == ["1", "2"]
     assert not warnings
+
+
+def test_notices_before_failed_page_are_kept(tmp_path: Path) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("pageIndex") == "2":
+            return httpx.Response(503)
+        number = request.url.params.get("nttId")
+        page = DETAIL.replace('value="7"', f'value="{number}"')
+        listed = board_page(("103", "2026-12-13"))
+        return httpx.Response(200, text=page if number else listed)
+
+    store = Store(tmp_path / "feeds.db")
+    warnings: list[str] = []
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(answer)) as source:
+        notices = fetch_notices(
+            source, today=date(2026, 12, 16), days=30, warn=warnings.append
+        )
+    store.close()
+    assert [notice.id for notice in notices] == ["103"]
+    assert len(warnings) == 1
+
+
+def test_busy_database_does_not_stop_run(tmp_path: Path) -> None:
+    store = Store(tmp_path / "feeds.db")
+    store.put("https://example.org/old", b"1")
+    other = sqlite3.connect(tmp_path / "feeds.db")
+    reader = other.execute("SELECT url FROM responses")
+    reader.fetchone()
+    store.put("https://example.org/new", b"2")
+    other.execute("BEGIN")
+    other.execute("SELECT count(*) FROM responses").fetchone()
+    store.prune(-1, keep="x")
+    other.close()
+    store.prune(-1, keep="x")
+    assert store.bodies("https://") == []
+    store.close()
 
 
 @pytest.mark.parametrize(

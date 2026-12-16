@@ -177,8 +177,10 @@ def evaluate(version: Version, ranges: Sequence[Range]) -> Outcome:
         return Outcome(Status.NOT_AFFECTED, f"영향 범위({last})보다 높음", last)
 
     lows = [item.low for item in spans if item.low is not None]
-    if len(lows) == len(spans) and version < min(lows):
-        first = min(lows)
+    first = min(lows, default=version)
+    # 버전 하나만 적힌 줄이 더 낮으면 그 아래 어디서부터 영향받는지 알 수 없다.
+    listed = any(item.low is not None and item.low < first for item in ranges)
+    if len(lows) == len(spans) and version < first and not listed:
         size = max(depth, 2)
         if version.branch(size) == first.branch(size):
             reason = f"{first}부터 생긴 취약점"
