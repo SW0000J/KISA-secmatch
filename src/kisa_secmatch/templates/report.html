@@ -86,6 +86,10 @@ ul { margin: 6px 0; padding-left: 20px; }
 </div>
 {% endif %}
 
+{% if result.coverage.notes %}
+<ul class="sub">{% for note in result.coverage.notes %}<li>{{ note }}</li>{% endfor %}</ul>
+{% endif %}
+
 <h2>업데이트 필요</h2>
 {% for item in affected %}
 <article>
@@ -96,6 +100,8 @@ ul { margin: 6px 0; padding-left: 20px; }
 {% for step in item.steps %}<li>{{ step.label }}: <b>{{ step.version }} 이상</b> ({{ step.solved }}건 해결)</li>{% endfor %}
 </ul>
 {% if item.steps|length > 1 %}<p class="sub">전체를 해결하는 버전은 아직 배포되지 않았을 수 있습니다. 제조사에서 확인하세요.</p>{% endif %}
+{% elif item.linux %}
+<p class="need"><b>배포판이 아직 수정 버전을 내지 않았습니다.</b></p>
 {% else %}
 <p class="need"><b>자료에 수정 버전이 없습니다.</b> 제조사의 최신 버전을 확인하세요.</p>
 {% endif %}
@@ -117,11 +123,17 @@ ul { margin: 6px 0; padding-left: 20px; }
 {% endfor %}
 
 <h2>비교한 범위</h2>
-<p>최근 {{ result.days }}일의 KISA 보안공지 {{ result.notice_count }}건과 지금까지 모은 KNVD 공지 {{ result.domestic_count }}건에 나온 취약점을 아래 제품과 비교했습니다. <b>이 공지에 없는 취약점은 점검하지 않습니다.</b> Windows는 최근 두 달의 Microsoft 보안 업데이트 자료와 비교했습니다. 영향 없음으로 확인한 취약점은 {{ result.coverage.not_affected }}건입니다.{% if result.coverage.unconfirmed %} 이 가운데 {{ result.coverage.unconfirmed }}건은 CVE 원본에 제품 이름이 없어 KISA 자료만으로 판단했습니다.{% endif %}</p>
+{% set target = "패키지" if result.linux else "제품" %}
+<p>최근 {{ result.days }}일의 KISA 보안공지 {{ result.notice_count }}건과 지금까지 모은 KNVD 공지 {{ result.domestic_count }}건에 나온 취약점을 아래 {{ target }}와 비교했습니다. <b>이 공지에 없는 취약점은 점검하지 않습니다.</b>{% if not result.linux %} Windows는 최근 두 달의 Microsoft 보안 업데이트 자료와 비교했습니다. 영향 없음으로 확인한 취약점은 {{ result.coverage.not_affected }}건입니다.{% if result.coverage.unconfirmed %} 이 가운데 {{ result.coverage.unconfirmed }}건은 CVE 원본에 제품 이름이 없어 KISA 자료만으로 판단했습니다.{% endif %}{% endif %}</p>
+{% if result.linux %}
+<ul>{% for item in result.compared %}<li>{{ item.name }}: {% if item.count %}KISA 공지에 나온 취약점 {{ item.count }}건을 찾음{% elif item.unsure %}판정하지 못함 (위의 "확인 필요" 참고){% else %}KISA 공지에 나온 취약점을 찾지 못함{% endif %}</li>{% endfor %}</ul>
+{% if result.coverage.other %}<p>KISA 공지에 없는 취약점도 {{ result.coverage.other }}건 있습니다. 이 가운데 {{ result.coverage.other_fixable }}건은 배포판의 업데이트(apt upgrade, dnf upgrade)로 해결됩니다.</p>{% endif %}
+{% else %}
 <ul>{% for item in result.compared %}<li>{{ item.name }}: {% if item.windows %}Microsoft 자료의 취약점 {{ item.count }}건과 비교{% elif item.count %}취약점 {{ item.count }}건과 비교{% elif item.unsure %}판정하지 못함 (위의 "확인 필요" 참고){% else %}공지에서 비교할 취약점을 찾지 못함{% endif %}</li>{% endfor %}</ul>
+{% endif %}
 <details>
-<summary>비교하지 못한 프로그램 {{ result.coverage.unmapped|length }}개</summary>
-<p class="sub">이름 대응표에 없어 취약점을 확인하지 않았습니다. 안전하다는 뜻이 아닙니다.</p>
+<summary>비교하지 못한 {{ "패키지" if result.linux else "프로그램" }} {{ result.coverage.unmapped|length }}개</summary>
+<p class="sub">{{ "배포판이 아닌 곳에서 받은 패키지라 버전을 비교하지 않았습니다." if result.linux else "이름 대응표에 없어 취약점을 확인하지 않았습니다." }} 안전하다는 뜻이 아닙니다.</p>
 <ul class="cols">{% for name in result.coverage.unmapped %}<li>{{ name }}</li>{% endfor %}</ul>
 </details>
 </main>

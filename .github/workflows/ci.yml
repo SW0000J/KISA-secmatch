@@ -70,7 +70,7 @@ jobs:
       - run: uv run --locked pytest
 
   linux:
-    name: Linux 배포판 수집
+    name: Linux 배포판
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

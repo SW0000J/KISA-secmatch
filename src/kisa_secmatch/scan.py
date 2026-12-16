@@ -9,13 +9,23 @@ from kisa_secmatch.feeds.http import FeedError, Fetcher, NotFoundError
 from kisa_secmatch.feeds.kisa import fetch_knvd, fetch_notices
 from kisa_secmatch.feeds.msrc import fetch_months
 from kisa_secmatch.feeds.vulns import fetch_cve, fetch_kev
-from kisa_secmatch.inventory import Inventory, InventoryError, WindowsInfo
+from kisa_secmatch.grype import GrypeError
+from kisa_secmatch.inventory import Inventory, LinuxInfo, WindowsInfo
 from kisa_secmatch.judge.apps import (
     best_fix,
     combine,
     cve_evidence,
     kisa_evidence,
     missing_cve_evidence,
+)
+from kisa_secmatch.judge.linux import (
+    LinuxError,
+    Source,
+    count_others,
+    read_report,
+    select,
+    to_findings,
+    to_sbom,
 )
 from kisa_secmatch.judge.windows import judge_windows, msrc_product_name
 from kisa_secmatch.models import (
@@ -60,13 +70,30 @@ class Result:
     domestic_count: int
     days: int
 
+    @property
+    def linux(self) -> bool:
+        """Linux 서버의 결과인지 확인한다."""
+        return isinstance(self.inventory.system, LinuxInfo)
+
 
 class Scanner:
     """자료 수집 실패를 기록하면서 판정을 계속한다."""
 
-    def __init__(self, fetcher: Fetcher, progress: Callable[[str], None]) -> None:
-        """``progress``에는 진행 상황 문구를 넘긴다."""
+    def __init__(
+        self,
+        fetcher: Fetcher,
+        progress: Callable[[str], None],
+        grype: Callable[[bytes], bytes] | None = None,
+    ) -> None:
+        """스캐너를 준비한다.
+
+        Args:
+            fetcher: 외부 자료를 받는 수집기.
+            progress: 진행 상황 문구를 받는 함수.
+            grype: Linux 패키지 목록을 판정하는 함수. Linux 결과에만 쓴다.
+        """
         self._fetcher = fetcher
+        self._grype = grype
         self._progress = progress
         self._coverage = Coverage()
         self._kev: set[str] = set()
@@ -74,19 +101,9 @@ class Scanner:
         self._failures = 0
 
     def run(self, inventory: Inventory, *, today: date, days: int) -> Result:
-        """KISA 공지에 나온 취약점을 설치 목록과 비교한다.
-
-        Raises:
-            InventoryError: 아직 판정할 수 없는 운영체제일 때.
-        """
-        system = inventory.system
-        if not isinstance(system, WindowsInfo):
-            # 비교하지 않은 패키지가 문제없는 것처럼 보이지 않게 여기서 멈춘다.
-            raise InventoryError("Linux 수집 결과의 판정은 아직 지원하지 않습니다.")
+        """KISA 공지에 나온 취약점을 설치 목록과 비교한다."""
         warn = self._coverage.errors.append
         self._coverage.errors.extend(inventory.warnings)
-        installed, self._coverage.unmapped = match_apps(inventory, load_products())
-
         known = len(self._coverage.errors)
         self._progress(f"KISA 보안공지 수집 (최근 {days}일, 처음에는 몇 분 걸림)")
         notices: list[Notice] = self._try(
@@ -98,7 +115,24 @@ class Scanner:
         domestic = fetch_knvd(self._fetcher, warn)
         incomplete = len(self._coverage.errors) > known
         self._kev = self._try("실제 악용 목록", lambda: fetch_kev(self._fetcher), set())
+        system = inventory.system
+        if isinstance(system, WindowsInfo):
+            groups = self._judge_pc(inventory, system, notices, domestic, incomplete)
+        else:
+            groups = self._judge_linux(inventory, system, [*notices, *domestic])
+            if incomplete:
+                groups[0][1].append(_system_check(system, _INCOMPLETE))
+        return self._result(inventory, groups, (len(notices), len(domestic)), days)
 
+    def _judge_pc(
+        self,
+        inventory: Inventory,
+        system: WindowsInfo,
+        notices: list[Notice],
+        domestic: list[Notice],
+        incomplete: bool,
+    ) -> list[tuple[str, list[Finding]]]:
+        installed, self._coverage.unmapped = match_apps(inventory, load_products())
         groups: list[tuple[str, list[Finding]]] = []
         for item in installed:
             name = f"{item.product.name} {item.version_text}"
@@ -111,7 +145,60 @@ class Scanner:
         self._progress("판정: Windows (자료가 커서 시간이 걸림)")
         windows = self._judge_windows(system, inventory.updates, notices)
         groups.append((f"Windows {system.build}", windows))
+        return groups
 
+    def _judge_linux(
+        self, inventory: Inventory, system: LinuxInfo, notices: Iterable[Notice]
+    ) -> list[tuple[str, list[Finding]]]:
+        """패키지 목록을 Grype로 비교하고 KISA 공지에 나온 것만 남긴다."""
+        targets, kernel = select(system, inventory.packages)
+        known: dict[str, list[Notice]] = {}
+        for notice in notices:
+            for cve in notice.cves:
+                known.setdefault(cve, []).append(notice)
+        outside = [item for item in targets if item.source is Source.OTHER]
+        self._coverage.unmapped = sorted(
+            f"{item.package.name} {item.package.version}" for item in outside
+        )
+        self._progress(f"판정: 패키지 {len(targets)}개")
+        try:
+            if self._grype is None:
+                raise GrypeError("Grype가 준비되지 않았습니다.")
+            report = read_report(self._grype(to_sbom(system, targets)), targets)
+        except (GrypeError, LinuxError) as error:
+            self._coverage.errors.append(str(error))
+            return [(system.name, [_system_check(system, str(error))])]
+        findings = to_findings(report.matches, known, self._kev)
+        if not kernel.found:
+            reason = f"실행 중인 커널({kernel.running})의 패키지를 찾지 못함"
+            findings.append(_system_check(system, reason))
+        elif kernel.others:
+            self._coverage.notes.append(
+                f"실행 중인 커널 {kernel.running}만 비교했습니다. 함께 설치된 커널"
+                f"({', '.join(kernel.others)})이 더 새 버전이면 재부팅해야 적용됩니다."
+            )
+        if report.ended:
+            self._coverage.errors.append(
+                "지원이 끝난 배포판이라 새 취약점이 자료에 없을 수 있습니다."
+            )
+        if all(item.source is not Source.DISTRO for item in targets):
+            self._coverage.errors.append(
+                "배포판에서 받은 패키지를 하나도 확인하지 못했습니다. Ubuntu와 Debian은 "
+                "서버에서 apt update를 한 뒤 다시 수집하세요."
+            )
+        other, fixable = count_others(report.matches, known)
+        self._coverage.other, self._coverage.other_fixable = other, fixable
+        self._coverage.notes.append(f"Grype 취약점 자료 기준 시각: {report.built}")
+        name = f"{system.name} 패키지 {len(targets)}개"
+        return [(name, findings)]
+
+    def _result(
+        self,
+        inventory: Inventory,
+        groups: list[tuple[str, list[Finding]]],
+        counts: tuple[int, int],
+        days: int,
+    ) -> Result:
         findings = [finding for _, members in groups for finding in members]
         shown = [f for f in findings if f.verdict is not Verdict.NOT_AFFECTED]
         safe = [f for f in findings if f.verdict is Verdict.NOT_AFFECTED]
@@ -124,11 +211,10 @@ class Scanner:
                 name,
                 sum(bool(f.evidence) for f in members),
                 unsure=any(f.verdict is Verdict.CHECK for f in members),
-                windows=members is windows,
+                windows=name.startswith("Windows "),
             )
             for name, members in groups
         ]
-        counts = len(notices), len(domestic)
         return Result(inventory, shown, self._coverage, compared, *counts, days)
 
     def _try[T](self, name: str, action: Callable[[], T], default: T) -> T:
@@ -398,6 +484,10 @@ def _possible_mentions(product: Product, notice: Notice, matched: bool) -> list[
     elif not matched and not names and product.mentioned_in(notice.text):
         reasons.append("공지 본문에 제품 이름이 있지만 버전 표에서 찾지 못함")
     return reasons
+
+
+def _system_check(system: LinuxInfo, reason: str) -> Finding:
+    return Finding(system.name, system.version, "", Verdict.CHECK, reason, ())
 
 
 def _check(item: Installed, reason: str, *notices: Notice) -> Finding:

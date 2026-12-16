@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
+from kisa_secmatch.judge.package_versions import highest
 from kisa_secmatch.models import Finding, Notice, Verdict
 from kisa_secmatch.scan import Result
 from kisa_secmatch.versions import parse
@@ -33,6 +34,11 @@ class Group:
     steps: list[Step]
     findings: list[Finding]
     notices: list[Notice]
+
+    @property
+    def linux(self) -> bool:
+        """Linux 패키지인지 확인한다."""
+        return bool(self.findings[0].packaging)
 
     @property
     def exploited(self) -> int:
@@ -75,6 +81,12 @@ def update_steps(installed: str, findings: Sequence[Finding]) -> list[Step]:
     일부 취약점은 더 높은 계열에서만 수정된다. 가장 높은 버전만 보여 주면 아직
     배포되지 않은 버전을 권할 수 있어 두 단계로 나눈다.
     """
+    packages = [finding for finding in findings if finding.packaging and finding.fix]
+    if packages:
+        needed = highest(packages[0].packaging, [finding.fix for finding in packages])
+        complete = len(packages) == len(findings)
+        label = "전체 해결" if complete else "일부 해결"
+        return [Step(label, needed, len(packages))]
     fixes = [(version, f.fix) for f in findings if (version := parse(f.fix))]
     current = parse(installed)
     if not fixes or current is None:

@@ -10,7 +10,9 @@ KISA 보안공지에 나온 취약점이 내 컴퓨터에 설치된 소프트웨
 - KISA 보안공지와 KNVD에 나온 취약점을 CVE 원본과 대조해 판정합니다. Windows 자체는 Microsoft 보안 업데이트 자료와 비교합니다.
 - 결과를 HTML 파일로 만듭니다.
 
-Linux 서버와 여러 대를 모아 보는 기능은 개발 중입니다.
+- Ubuntu, Debian, Rocky 서버에서 수집한 패키지 목록도 같은 방식으로 점검합니다.
+
+여러 대를 모아 보는 기능은 개발 중입니다.
 
 > **최근 90일의 KISA 공지와 KNVD에 없는 취약점은 점검하지 않습니다.** 결과가 없어도 안전하다는 뜻이 아닙니다. 자동 보안 업데이트를 함께 켜 두세요.
 
@@ -29,9 +31,30 @@ uv run kisa-secmatch
 | 옵션 | 뜻 |
 |---|---|
 | `--days 180` | 비교할 KISA 공지 기간. 기본값은 90일이며, 지난 공지의 취약점은 고치지 않았어도 결과에 나오지 않음 |
-| `--inventory 파일` | 새로 수집하지 않고 기존 수집 결과를 사용 |
+| `--inventory 파일` | 이 PC 대신 수집 결과 파일을 점검. Linux 서버의 결과도 가능 |
+| `--install-grype` | Linux 판정에 쓰는 Grype를 받아 확인하고 설치 |
 | `--data 폴더` | 결과와 받은 자료를 둘 폴더 |
 | `--no-open` | 결과 화면을 열지 않음 |
+
+### Linux 서버 점검
+
+서버에서 패키지 목록을 파일로 저장합니다. root 권한과 추가 설치가 필요 없습니다.
+
+```shell
+sh kisa-sec-collect.sh server.tsv
+```
+
+스크립트는 [collector/linux](collector/linux/kisa-sec-collect.sh)에 있습니다. 만든 파일을 PC로 옮겨 점검합니다.
+
+```shell
+uv run kisa-secmatch --inventory server.tsv --install-grype
+```
+
+Linux 판정에는 외부 프로그램 [Grype](https://github.com/anchore/grype) 0.122.1을 씁니다. `--install-grype`는 처음 한 번만 필요합니다. 공식 배포 파일(32MB)을 받아 공개된 SHA-256과 비교하고, 다르면 설치하지 않습니다.
+
+점검할 때마다 취약점 자료를 220MB쯤 받습니다. 압축을 풀면 약 3.6GB이며 점검이 끝나면 지웁니다.
+
+서버가 업데이트를 오래 하지 않았다면 먼저 `apt update`를 실행하세요. 설치된 패키지가 배포판 것인지 확인하는 데 씁니다.
 
 ## 결과 읽는 법
 
@@ -41,11 +64,11 @@ uv run kisa-secmatch
 | 확인 필요 | 자료가 없거나, 해석하지 못했거나, 서로 달라 판정하지 못함. **안전하다는 뜻이 아님** |
 | 비교하지 못한 프로그램 | 이름 대응표에 없어 확인하지 않음. **안전하다는 뜻이 아님** |
 
-지금 비교하는 제품은 Windows 11과 Windows Server, Node.js, Java SE, 한컴오피스 2022, Python, Go, Git, Google Chrome입니다. 제품별로 비교한 취약점 수는 결과 화면에 표시합니다. 제품은 [products.toml](src/kisa_secmatch/data/products.toml)에 추가할 수 있습니다.
+Windows에서 비교하는 제품은 Windows 11과 Windows Server, Node.js, Java SE, 한컴오피스 2022, Python, Go, Git, Google Chrome입니다. 제품별로 비교한 취약점 수는 결과 화면에 표시합니다. 제품은 [products.toml](src/kisa_secmatch/data/products.toml)에 추가할 수 있습니다.
 
 ## 외부로 보내는 것
 
-설치 목록과 컴퓨터 이름은 보내지 않습니다. 자료를 받아 PC 안에서 비교합니다. 다만 관련된 CVE 번호를 하나씩 조회하므로, 자료를 제공하는 서버는 조회한 번호로 어떤 제품의 대략 어떤 버전을 쓰는지 짐작할 수 있습니다.
+설치 목록과 컴퓨터 이름은 보내지 않습니다. Grype도 취약점 자료를 받기만 하고, 패키지 목록은 이 PC 안에서 비교합니다. 자료를 받아 PC 안에서 비교합니다. 다만 관련된 CVE 번호를 하나씩 조회하므로, 자료를 제공하는 서버는 조회한 번호로 어떤 제품의 대략 어떤 버전을 쓰는지 짐작할 수 있습니다.
 
 `data/` 폴더에는 설치 목록과 취약점 결과가 있으므로 공유하지 마세요.
 
