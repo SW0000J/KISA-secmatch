@@ -15,6 +15,7 @@ from kisa_secmatch.models import Notice, NoticeRow
 _BOARD = "https://www.boho.or.kr/kr/bbs"
 _QUERY = "bbsId=B0000133&menuNo=205020"
 _KNVD = "https://knvd.krcert.or.kr/rss/security/info"
+KNVD_SAVED = f"{_KNVD}#"
 _CVE = re.compile(r"CVE-\d{4}-\d{4,7}", re.IGNORECASE)
 _DAY = re.compile(r"(\d{4})[-.](\d{2})[-.](\d{2})\.?")
 # 주소에 바로 붙은 한글과 닫는 괄호 뒤의 글은 주소로 보지 않는다.
@@ -265,11 +266,11 @@ def fetch_knvd(fetcher: Fetcher, warn: Callable[[str], None]) -> list[Notice]:
     try:
         for notice in fetcher.get(_KNVD, max_age=DAY / 24, parse=parse_knvd):
             saved = [notice.title, notice.url, notice.published]
-            fetcher.store.put(f"{_KNVD}#{notice.id}", json.dumps(saved).encode())
+            fetcher.store.put(KNVD_SAVED + notice.id, json.dumps(saved).encode())
     except FeedError as error:
         warn(f"KNVD 자료를 받지 못했습니다: {error}")
     notices = []
-    for body in fetcher.store.bodies(f"{_KNVD}#"):
+    for body in fetcher.store.bodies(KNVD_SAVED):
         title, link, day = json.loads(body)
         notices.append(_knvd_notice(title, link, day))
     return notices

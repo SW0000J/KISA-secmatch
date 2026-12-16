@@ -8,7 +8,7 @@ from typing import Any
 from kisa_secmatch.feeds.http import FeedError, Fetcher, NotFoundError
 from kisa_secmatch.feeds.kisa import fetch_knvd, fetch_notices
 from kisa_secmatch.feeds.msrc import fetch_months
-from kisa_secmatch.feeds.vulns import OsvData, fetch_bitnami, fetch_cve, fetch_kev
+from kisa_secmatch.feeds.vulns import fetch_cve, fetch_kev
 from kisa_secmatch.inventory import Inventory, InventoryError, WindowsInfo
 from kisa_secmatch.judge.apps import (
     best_fix,
@@ -16,7 +16,6 @@ from kisa_secmatch.judge.apps import (
     cve_evidence,
     kisa_evidence,
     missing_cve_evidence,
-    osv_evidence,
 )
 from kisa_secmatch.judge.windows import judge_windows, msrc_product_name
 from kisa_secmatch.models import (
@@ -54,6 +53,7 @@ class Result:
     coverage: Coverage
     compared: list[Compared]
     notice_count: int
+    days: int
 
 
 class Scanner:
@@ -69,7 +69,7 @@ class Scanner:
         self._failures = 0
 
     def run(self, inventory: Inventory, *, today: date, days: int) -> Result:
-        """설치 목록을 최근 자료와 비교한다.
+        """KISA 공지에 나온 취약점을 설치 목록과 비교한다.
 
         Raises:
             InventoryError: 아직 판정할 수 없는 운영체제일 때.
@@ -88,19 +88,19 @@ class Scanner:
             lambda: fetch_notices(self._fetcher, today=today, days=days, warn=warn),
             [],
         )
-        self._progress("KNVD, 실제 악용 목록, OSV 자료 수집")
+        self._progress("KNVD, 실제 악용 목록 수집")
         domestic = fetch_knvd(self._fetcher, warn)
         self._kev = self._try("실제 악용 목록", lambda: fetch_kev(self._fetcher), set())
-        packages = sorted({i.product.osv for i in installed if i.product.osv})
-        osv: OsvData = {}
-        if packages:
-            osv = self._try("OSV", lambda: fetch_bitnami(self._fetcher, packages), osv)
 
         groups: list[tuple[str, list[Finding]]] = []
         for item in installed:
             name = f"{item.product.name} {item.version_text}"
             self._progress(f"판정: {name}")
-            groups.append((name, self._judge_app(item, notices, domestic, osv)))
+            found = self._judge_app(item, notices, domestic)
+            if not found and not (notices and domestic):
+                # 공지를 받지 못한 것을 "공지에 없음"으로 보이게 하지 않는다.
+                found = [_check(item, "KISA 공지를 받지 못해 비교하지 못함")]
+            groups.append((name, found))
         self._progress("판정: Windows (자료가 커서 시간이 걸림)")
         windows = self._judge_windows(system, inventory.updates, notices)
         groups.append((f"Windows {system.build}", windows))
@@ -117,7 +117,7 @@ class Scanner:
             for name, members in groups
         ]
         count = len(notices) + len(domestic)
-        return Result(inventory, shown, self._coverage, compared, count)
+        return Result(inventory, shown, self._coverage, compared, count, days)
 
     def _try[T](self, name: str, action: Callable[[], T], default: T) -> T:
         try:
@@ -131,7 +131,6 @@ class Scanner:
         item: Installed,
         notices: Iterable[Notice],
         domestic: Iterable[Notice],
-        osv: OsvData,
     ) -> list[Finding]:
         product, version = item.product, item.version
         if version is None:
@@ -155,24 +154,16 @@ class Scanner:
             found = kisa_evidence(product, version, "", notice)
             if found:
                 findings.append(self._finding(item, "", [found], (notice,), None))
-        osv_items = osv.get(product.osv, {})
-        for cve in sorted({*related, *osv_items}):
-            linked = related.get(cve, [])
+        for cve, linked in sorted(related.items()):
             evidence = [
                 found
                 for notice in linked
                 if (found := kisa_evidence(product, version, cve, notice))
             ]
-            if cve in osv_items:
-                evidence.append(osv_evidence(version, cve, osv_items[cve]))
             finding = self._judge_cve(item, version, cve, evidence, linked)
             if finding:
                 findings.append(finding)
-        findings += self._judge_domestic(
-            item, version, domestic, {*related, *osv_items}
-        )
-        if not findings:
-            findings.append(_check(item, "비교할 취약점 자료를 찾지 못함"))
+        findings += self._judge_domestic(item, version, domestic, set(related))
         return findings
 
     def _judge_cve(
@@ -185,8 +176,8 @@ class Scanner:
     ) -> Finding | None:
         """CVE 하나를 원본과 대조해 판정한다.
 
-        OSV가 안전하다고 해도 원본을 확인한다. OSV의 수정 버전이 원본보다 낮은
-        사례가 있다. 이 제품과 관계없는 CVE로 확인되면 ``None``을 돌려준다.
+        KISA 공지가 안전하다고 해도 원본을 확인한다. 이 제품과 관계없는 CVE로
+        확인되면 ``None``을 돌려준다.
         """
         record = self._record(cve)
         if record is None:

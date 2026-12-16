@@ -1,16 +1,18 @@
 # KISA-secmatch
 
-설치된 소프트웨어의 버전을 취약점 자료, KISA 보안공지와 비교해 업데이트가 필요한 것을 알려 주는 도구입니다.
+KISA 보안공지에 나온 취약점이 내 컴퓨터에 설치된 소프트웨어에 있는지 확인하고, 업데이트할 버전을 알려 주는 도구입니다.
 
 > **KISA(한국인터넷진흥원)와 관련 없는 비공식 도구입니다.** 결과는 참고용이며, 조치 전에 제조사 공지를 확인하세요.
 
 ## 지금 되는 것
 
 - Windows PC의 설치 목록과 Windows 빌드 번호를 읽습니다. 관리자 권한이 필요 없습니다.
-- KISA 보안공지, KNVD, CVE 원본, OSV, Microsoft 보안 업데이트 자료와 비교합니다.
+- KISA 보안공지와 KNVD에 나온 취약점을 CVE 원본과 대조해 판정합니다. Windows 자체는 Microsoft 보안 업데이트 자료와 비교합니다.
 - 결과를 HTML 파일로 만듭니다.
 
 Linux 서버와 여러 대를 모아 보는 기능은 개발 중입니다.
+
+> **최근 90일의 KISA 공지에 없는 취약점은 점검하지 않습니다.** 결과가 없어도 안전하다는 뜻이 아닙니다. 자동 보안 업데이트를 함께 켜 두세요.
 
 ## 실행
 
@@ -26,7 +28,7 @@ uv run kisa-secmatch
 
 | 옵션 | 뜻 |
 |---|---|
-| `--days 30` | 비교할 KISA 공지 기간. 기본값은 90일 |
+| `--days 180` | 비교할 KISA 공지 기간. 기본값은 90일이며, 지난 공지의 취약점은 고치지 않았어도 결과에 나오지 않음 |
 | `--inventory 파일` | 새로 수집하지 않고 기존 수집 결과를 사용 |
 | `--data 폴더` | 결과와 받은 자료를 둘 폴더 |
 | `--no-open` | 결과 화면을 열지 않음 |
@@ -39,7 +41,7 @@ uv run kisa-secmatch
 | 확인 필요 | 자료가 없거나, 해석하지 못했거나, 서로 달라 판정하지 못함. **안전하다는 뜻이 아님** |
 | 비교하지 못한 프로그램 | 이름 대응표에 없어 확인하지 않음. **안전하다는 뜻이 아님** |
 
-지금 비교하는 제품은 Windows 11과 Windows Server, Node.js, Java SE, 한컴오피스 2022, Python, Go, Git, Google Chrome입니다. 제품별로 비교한 취약점 수는 결과 화면에 표시합니다. Java SE, 한컴오피스, Chrome은 KISA와 KNVD에 올라온 취약점만 비교하며, 비교할 자료가 없으면 "확인 필요"로 표시합니다. 제품은 [products.toml](src/kisa_secmatch/data/products.toml)에 추가할 수 있습니다.
+지금 비교하는 제품은 Windows 11과 Windows Server, Node.js, Java SE, 한컴오피스 2022, Python, Go, Git, Google Chrome입니다. 제품별로 비교한 취약점 수는 결과 화면에 표시합니다. 제품은 [products.toml](src/kisa_secmatch/data/products.toml)에 추가할 수 있습니다.
 
 ## 외부로 보내는 것
 

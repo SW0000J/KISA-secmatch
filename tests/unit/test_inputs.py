@@ -267,7 +267,13 @@ def result(url: str, text: str) -> Result:
         (Evidence("KISA", text, url, outcome),),
     )
     coverage = Coverage(errors=[text], unmapped=[text])
-    return Result(parse_inventory(EXAMPLE), [finding], coverage, [], 1)
+    return Result(parse_inventory(EXAMPLE), [finding], coverage, [], 1, 90)
+
+
+def test_report_states_checked_period() -> None:
+    page = render(result("https://example.org", "제품"), datetime.now(UTC))
+    assert "최근 90일의 KISA 보안공지" in page
+    assert "공지에 없는 취약점은 점검하지 않습니다" in page
 
 
 @pytest.mark.parametrize("url", ["javascript:alert(1)", "http://[x"])
@@ -312,6 +318,20 @@ def test_fetch_replaces_broken_saved_response(tmp_path: Path) -> None:
     store.put("https://example.org", b"bad")
     with fetcher(store, 200, b"good") as source:
         assert source.get("https://example.org", max_age=60, parse=good) == b"good"
+    store.close()
+
+
+def test_store_prunes_old_responses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(tmp_path / "feeds.db")
+    monkeypatch.setattr("time.time", lambda: 0.0)
+    store.put("https://example.org/old", b"1")
+    store.put("https://example.org/rss#saved", b"2")
+    monkeypatch.setattr("time.time", lambda: 100.0)
+    store.put("https://example.org/new", b"3")
+    store.prune(50, keep="https://example.org/rss#")
+    assert store.bodies("https://example.org/") == [b"3", b"2"]
     store.close()
 
 

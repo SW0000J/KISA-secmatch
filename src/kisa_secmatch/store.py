@@ -47,6 +47,19 @@ class Store:
         )
         return [bytes(row[0]) for row in rows]
 
+    def prune(self, max_age: float, keep: str) -> None:
+        """``max_age``초 넘게 다시 받지 않은 응답을 지워 파일이 계속 커지지 않게 한다.
+
+        ``keep``으로 시작하는 주소는 다시 받을 수 없는 자료이므로 남긴다.
+        """
+        with self._db:
+            removed = self._db.execute(
+                "DELETE FROM responses WHERE fetched_at < ? AND substr(url, 1, ?) != ?",
+                (time.time() - max_age, len(keep), keep),
+            ).rowcount
+        if removed:
+            self._db.execute("VACUUM")
+
     def close(self) -> None:
         """DB를 닫는다."""
         self._db.close()

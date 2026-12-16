@@ -1,10 +1,7 @@
-"""CVE 원본, 실제 악용 목록(KEV), OSV Bitnami 자료를 수집한다."""
+"""CVE 원본과 실제 악용 목록(KEV)을 수집한다."""
 
-import io
 import json
 import re
-import zipfile
-from collections.abc import Iterable
 from typing import Any
 
 from kisa_secmatch.feeds.http import DAY, FeedError, Fetcher
@@ -12,13 +9,8 @@ from kisa_secmatch.models import CveRecord
 
 _CVE_API = "https://cveawg.mitre.org/api/cve/"
 _KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-_BITNAMI = "https://osv-vulnerabilities.storage.googleapis.com/Bitnami/all.zip"
 _CVE = re.compile(r"CVE-\d{4}-\d{4,7}")
-_MAX_ENTRY = 5 * 1024 * 1024
-_MAX_UNPACKED = 500 * 1024 * 1024
 _MIN_KEV = 1000
-
-type OsvData = dict[str, dict[str, list[dict[str, Any]]]]
 
 
 def fetch_cve(fetcher: Fetcher, cve: str) -> CveRecord:
@@ -74,52 +66,3 @@ def _parse_kev(body: bytes) -> set[str]:
     if len(found) < _MIN_KEV:
         raise FeedError("실제 악용 목록이 예상보다 너무 짧습니다.")
     return found
-
-
-def fetch_bitnami(fetcher: Fetcher, packages: Iterable[str]) -> OsvData:
-    """패키지별로 CVE 번호와 영향 범위를 받는다.
-
-    목록 전체를 내려받아 PC 안에서 고르므로 설치한 제품이 외부에 알려지지 않는다.
-
-    Returns:
-        ``{패키지: {CVE 번호: OSV affected 목록}}``
-    """
-    wanted = list(packages)
-    return fetcher.get(
-        _BITNAMI, max_age=DAY, parse=lambda body: parse_bitnami(body, wanted)
-    )
-
-
-def parse_bitnami(body: bytes, packages: Iterable[str]) -> OsvData:
-    """OSV 압축 파일에서 필요한 패키지만 읽는다."""
-    result: OsvData = {package: {} for package in packages}
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        entries = archive.infolist()
-        if sum(entry.file_size for entry in entries) > _MAX_UNPACKED:
-            raise FeedError("OSV 자료가 너무 큽니다.")
-        for entry in entries:
-            package = next(
-                (p for p in result if entry.filename.startswith(f"BIT-{p}-")), None
-            )
-            if package is None:
-                continue
-            if entry.file_size > _MAX_ENTRY:
-                raise FeedError(f"OSV 항목이 너무 큽니다: {entry.filename}")
-            item = json.loads(archive.read(entry))
-            if item.get("withdrawn"):
-                continue
-            affected = [
-                found
-                for found in _dicts(item.get("affected"))
-                if found["package"]["name"] == package
-            ]
-            for found in affected:
-                for span in _dicts(found.get("ranges")):
-                    _dicts(span.get("events"))
-            cves = [name for name in item.get("aliases") or [] if _CVE.fullmatch(name)]
-            for cve in cves if affected else []:
-                result[package].setdefault(cve, []).extend(affected)
-    empty = [package for package, items in result.items() if not items]
-    if empty:
-        raise FeedError(f"OSV 자료에서 찾지 못한 패키지: {', '.join(empty)}")
-    return result

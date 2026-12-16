@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from kisa_secmatch.judge.parsing import cve_ranges, kisa_ranges, osv_ranges
+from kisa_secmatch.judge.parsing import cve_ranges, kisa_ranges
 from kisa_secmatch.judge.ranges import Range, evaluate
 from kisa_secmatch.models import Status
 from kisa_secmatch.versions import Version, parse, parse_exact
@@ -307,6 +307,26 @@ def test_kisa_wildcard(
     assert evaluate(v(installed), kisa((affected, fixed))).status is expected
 
 
+@pytest.mark.parametrize(
+    ("rows", "installed", "expected"),
+    [
+        # CVE-2026-105483처럼 계열마다 끝만 적은 표에 이 계열이 없는 경우
+        ("24.22.1 미만, 26.12.1 미만", "22.23.5", UNKNOWN),
+        ("24.22.1 미만, 26.12.1 미만", "25.1.0", UNKNOWN),
+        ("24.22.1 미만, 26.12.1 미만", "24.22.0", AFFECTED),
+        # 끝이 하나뿐이면 그 아래 전체를 뜻한다. Chrome은 주 버전이 계속 오른다.
+        ("159.0.8154.59 미만", "100.0.1.1", AFFECTED),
+        ("22.24.0 미만, 23.0.0 이상 24.24.0 미만", "20.1.0", AFFECTED),
+        # 주 버전이 같으면 낮은 계열도 포함한다.
+        ("3.11.13 미만, 3.12.11 미만", "3.10.2", AFFECTED),
+    ],
+)
+def test_branch_missing_from_open_ranges(
+    rows: str, installed: str, expected: Status
+) -> None:
+    assert evaluate(v(installed), kisa((rows, ""))).status is expected
+
+
 def test_next_branch_is_not_called_a_fix() -> None:
     outcome = evaluate(v("23.1"), kisa(("22.x 이하", "")))
     assert outcome.status is SAFE
@@ -422,8 +442,6 @@ def test_cve_text_lists_single_versions() -> None:
 @pytest.mark.parametrize("value", [None, []])
 def test_empty_lists_are_unreadable(value: object) -> None:
     assert not cve_ranges({"versions": value}).readable
-    assert not osv_ranges([{"ranges": value}]).readable
-    assert not osv_ranges([{"ranges": [{"events": value}]}]).readable
 
 
 def test_cve_unknown_status_is_unsure() -> None:
@@ -453,33 +471,6 @@ def test_cve_text_range_is_readable() -> None:
     assert evaluate(v("2.28.6"), ranges).status is SAFE
 
 
-OSV = [
-    {
-        "ranges": [
-            {
-                "events": [
-                    {"introduced": "0"},
-                    {"fixed": "3.11.13"},
-                    {"introduced": "3.12.0"},
-                    {"fixed": "3.12.11"},
-                ]
-            }
-        ]
-    }
-]
-
-
-@pytest.mark.parametrize(
-    ("installed", "expected"),
-    [("3.12.10", AFFECTED), ("3.12.11", SAFE), ("3.10.2", AFFECTED)],
-)
-def test_osv_events(installed: str, expected: Status) -> None:
-    parsed = osv_ranges(OSV)
-    assert parsed.readable
-    ranges = parsed.ranges
-    assert evaluate(v(installed), ranges, complete=True).status is expected
-
-
 def test_listed_versions_of_other_branches_are_ignored() -> None:
     # CVE-2026-113408 원본은 계열마다 마지막 취약 버전만 하나씩 적었다.
     entries = [{"version": text} for text in ("2.50.1", "2.51.2", "2.56.0")]
@@ -495,42 +486,16 @@ def test_cve_all_versions_is_affected() -> None:
     assert evaluate(v("1.26.11"), parsed.ranges).status is AFFECTED
 
 
-@pytest.mark.parametrize("affected", [{"ranges": [{"events": []}]}, {}])
-def test_osv_empty_part_is_unreadable(affected: dict[str, object]) -> None:
-    assert not osv_ranges([*OSV, affected]).readable
-
-
-@pytest.mark.parametrize("starts", [("0", "3.12.0"), ("3.12.0", "0")])
-def test_osv_repeated_start_keeps_lowest(starts: tuple[str, str]) -> None:
-    events = [*({"introduced": start} for start in starts), {"fixed": "3.12.11"}]
-    ranges = osv_ranges([{"ranges": [{"events": events}]}]).ranges
-    assert evaluate(v("3.10.2"), ranges, complete=True).status is AFFECTED
-
-
-def test_osv_unsorted_start_is_unreadable() -> None:
-    # 3.12.0부터의 구간이 어디서 끝나는지 알 수 없다.
-    events = [{"introduced": "3.12.0"}, {"introduced": "0"}, {"fixed": "3.11.5"}]
-    assert not osv_ranges([{"ranges": [{"events": events}]}]).readable
-
-
-def test_osv_version_list_is_unreadable() -> None:
-    assert not osv_ranges([{**OSV[0], "versions": ["9.9"]}]).readable
-
-
-def test_osv_before_introduced_is_safe_only_when_complete() -> None:
-    parsed = osv_ranges(
-        [{"ranges": [{"events": [{"introduced": "3.13.0"}, {"fixed": "3.13.4"}]}]}]
-    )
-    assert parsed.readable
-    ranges = parsed.ranges
-    assert evaluate(v("3.12.10"), ranges, complete=True).status is SAFE
+def test_version_before_start_is_not_safe_in_other_branch() -> None:
+    entry = {"version": "3.13.0", "lessThan": "3.13.4", "status": "affected"}
+    ranges = cve_ranges({"versions": [entry]}).ranges
     assert evaluate(v("3.12.10"), ranges).status is NO_DATA
 
 
 def test_range_without_fix_is_affected() -> None:
-    parsed = osv_ranges([{"ranges": [{"events": [{"introduced": "1.0"}]}]}])
+    entry = {"version": "1.0", "lessThan": "*", "status": "affected"}
+    parsed = cve_ranges({"versions": [entry]})
     assert parsed.readable
-    ranges = parsed.ranges
-    outcome = evaluate(v("9.0"), ranges)
+    outcome = evaluate(v("9.0"), parsed.ranges)
     assert outcome.status is AFFECTED
     assert outcome.fixed is None

@@ -11,8 +11,7 @@
 #               공지를 "확인 필요"로 알리는 데 쓴다
 # other         keyword에 걸리지만 다른 제품인 것이 확인된 이름 (정규식)
 # cve           CVE 원본의 "제조사/제품" (정규식, 전체 일치)
-# osv           OSV Bitnami 자료의 패키지 이름
-# cves          목록에서 밀려나도 항상 비교할 CVE. osv가 없는 제품에 쓴다
+# cves          목록에서 밀려나도 항상 비교할 CVE
 
 [[product]]
 name = "Node.js"
@@ -22,7 +21,6 @@ kisa = 'Node\.js'
 keyword = 'Node\.?js'
 other = 'Node\.js Driver|\(MSAL\) for Node\.js'
 cve = 'nodejs/node|Node\.js/Node\.js'
-osv = "node"
 
 [[product]]
 name = "Java SE (Oracle JDK)"
@@ -51,7 +49,6 @@ version_from = "name"
 kisa = '(C?Python)'
 keyword = '\bC?Python\b|파이썬'
 cve = 'Python Software Foundation/CPython'
-osv = "python"
 
 [[product]]
 name = "Go"
@@ -60,7 +57,6 @@ publisher = 'https://go\.dev'
 kisa = '(Go|Golang)'
 keyword = '(?<![\w.-])Go(?![\w-]|\.[a-z])|\bGolang\b'
 cve = 'Go (standard library|toolchain)/.*|Golang/Go'
-osv = "golang"
 
 [[product]]
 name = "Git"
@@ -69,7 +65,6 @@ publisher = 'The Git Development Community'
 kisa = 'Git( for Windows)?'
 keyword = '(?<![A-Za-z-])Git(?![A-Za-z-])'
 cve = '(git|git-for-windows)/git'
-osv = "git"
 
 [[product]]
 name = "Google Chrome"

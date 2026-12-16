@@ -106,5 +106,5 @@ class Coverage:
     unmapped: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     not_affected: int = 0
-    # "영향 없음" 가운데 CVE 원본에 제품 이름이 없어 다른 자료만으로 판단한 수.
+    # "영향 없음" 가운데 CVE 원본에 제품 이름이 없어 KISA 자료만으로 판단한 수.
     unconfirmed: int = 0

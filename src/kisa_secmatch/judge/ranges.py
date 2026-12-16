@@ -87,6 +87,10 @@ class Range:
         # "12.0 이하"가 12.0.0.4204를 포함하는지는 자료만으로 알 수 없다.
         return not (self.inclusive and version.extends(self.high))
 
+    def in_major(self, version: Version) -> bool:
+        """주 버전이 같은 계열을 다루는지 확인한다."""
+        return any(_same_major(version, end) for end in (self.low, self.target))
+
     def ends_in(self, branch: tuple[Token, ...]) -> bool:
         """그 계열의 버전을 하나라도 포함하고 그 계열 안에서 끝나는지 확인한다.
 
@@ -117,16 +121,12 @@ class Range:
         return self.target.branch(size) == version.branch(size)
 
 
-def evaluate(
-    version: Version, ranges: Sequence[Range], *, complete: bool = False
-) -> Outcome:
+def evaluate(version: Version, ranges: Sequence[Range]) -> Outcome:
     """설치 버전을 범위 목록과 비교한다.
 
     Args:
         version: 설치된 버전.
         ranges: 취약점 하나의 영향 범위 전체.
-        complete: 취약점이 처음 생긴 버전까지 적는 자료인지 여부. 참이면 모든
-            시작 버전보다 낮은 버전을 "영향 없음"으로 본다.
 
     Returns:
         판정과 이유. 범위를 지났는지 불분명하면 ``UNKNOWN``, 이 버전에 관한 내용이
@@ -152,6 +152,14 @@ def evaluate(
     ]
     open_spans = [item for item in ranges if item.contains(version)]
     if open_spans and not fixed:
+        ends = {
+            item.high.branch(1)
+            for item in ranges
+            if item.high is not None and item.low is None
+        }
+        if not near and len(ends) > 1:
+            # "24.22.1 미만, 26.12.1 미만"처럼 계열마다 적은 자료에 이 계열이 없다.
+            return Outcome(Status.UNKNOWN, "이 버전 계열이 자료에 따로 적혀 있지 않음")
         return _affected(min(open_spans, key=_end), version)
     # 시작 없이 끝만 적힌 범위는 낮은 계열까지 포함한다. 주 버전이 다르면 다른
     # 계열의 기준으로 볼 수 있지만, 같으면 어느 쪽이 맞는지 알 수 없다.
@@ -172,7 +180,7 @@ def evaluate(
     if len(lows) == len(spans) and version < min(lows):
         first = min(lows)
         size = max(depth, 2)
-        if complete or version.branch(size) == first.branch(size):
+        if version.branch(size) == first.branch(size):
             reason = f"{first}부터 생긴 취약점"
             return Outcome(Status.NOT_AFFECTED, reason, before_start=True)
         return Outcome(Status.NO_DATA, f"{first}부터만 적혀 있음", before_start=True)
