@@ -1,0 +1,56 @@
+# 1. 개인이 보는 문서: 올리지 않음
+/docs/
+/notes/
+/private/
+CLAUDE.local.md
+*.local.*
+
+# 2. 비밀정보와 인증서
+.env
+.env.*
+!.env.example
+/secrets/
+config.toml
+*.conf
+token
+*.token
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+*.pfx
+
+# 3. 수집 결과와 DB: 서버 이름, 설치 목록, 취약점이 들어 있음
+/data/
+/reports/
+/backup/
+*.db
+*.db-*
+*.sqlite*
+*.tsv
+!/shared/examples/*.tsv
+last-ok
+# KISA 공지 원문: 이용조건을 확인하지 못해 올리지 않음
+/tests/fixtures/real/
+*.log
+
+# 4. Python과 빌드 결과
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+/dist/
+/build/
+
+# 5. 편집기와 OS
+.idea/
+.vscode/
+.claude/
+Thumbs.db
+.DS_Store

@@ -1,0 +1,182 @@
+# 개발 규칙
+
+이 문서는 KISA-secmatch의 Python, 스크립트, 커밋, PR 규칙이다. **[자동]**을 붙인 항목은 ruff, mypy, pre-commit이 검사한다. 나머지는 PR에서 직접 확인한다.
+
+## 1. 이름
+
+| 대상 | 이름 |
+|---|---|
+| GitHub 저장소 | `KISA-secmatch` |
+| 패키지, 명령 | `kisa-secmatch` |
+| Python 모듈 | `kisa_secmatch` |
+| 수집 스크립트 | `kisa-sec-collect.sh`, `kisa-sec-collect.ps1` |
+
+## 2. 개발 환경
+
+- Python 3.12 이상, 패키지 관리는 [uv](https://docs.astral.sh/uv/)를 쓴다.
+- 의존성은 `pyproject.toml`에 적고 `uv.lock`도 함께 커밋한다.
+- 새 의존성은 PR에 필요한 이유를 적는다. 표준 라이브러리로 충분하면 추가하지 않는다.
+
+```shell
+uv sync
+uv run pre-commit install
+```
+
+커밋 전 확인:
+
+```shell
+uv run ruff format .
+uv run ruff check .
+uv run mypy
+uv run pytest
+```
+
+## 3. Python
+
+### 형식과 검사
+
+- 형식은 `ruff format`에 맡긴다. 한 줄은 88칸을 기준으로 한다. **[자동]**
+- 검사 규칙은 `E, W, F, I, B, UP, C4, S`를 쓴다. `S`는 보안 검사다. **[자동]**
+- 타입은 모든 함수에 적고 `mypy --strict`를 통과한다. **[자동]**
+- 검사를 끌 때는 규칙 번호와 이유를 함께 적는다.
+
+```python
+subprocess.run(args, check=True)  # noqa: S603 - 고정된 실행 파일과 검증한 인자만 사용
+```
+
+### 이름과 언어
+
+- 모듈·함수·변수는 `snake_case`, 클래스는 `PascalCase`, 상수는 `UPPER_SNAKE_CASE`로 쓴다.
+- 코드의 이름은 영어, 주석·docstring·화면 문구는 한국어로 쓴다.
+- 줄임말은 `cve`, `kev`, `db`처럼 널리 쓰는 것만 허용한다.
+
+### docstring과 주석
+
+- 다른 모듈에서 쓰는 함수와 클래스에는 docstring을 쓴다. 인자 설명이 필요하면 Google 형식을 따른다.
+- 주석에는 코드가 하는 일이 아니라 **그렇게 한 이유**를 적는다.
+
+```python
+def compare_build(installed: Build, fixed: Build) -> Verdict:
+    """설치된 Windows 빌드와 수정 빌드를 비교한다.
+
+    Args:
+        installed: 수집한 빌드.
+        fixed: MSRC의 수정 빌드. 일반 업데이트와 핫패치를 구분한 값이어야 한다.
+
+    Returns:
+        판정 결과. 빌드 계열이 다르면 확인 필요.
+    """
+```
+
+### 이 프로젝트의 필수 규칙
+
+1. **"영향 없음"은 근거가 있을 때만 반환한다.** 해석 실패, 자료 없음, 예외는 모두 "확인 필요"다.
+2. 예외를 조용히 무시하지 않는다. `except Exception: pass`는 쓰지 않는다.
+3. `judge/`의 판정 함수는 네트워크, DB, 현재 시각을 직접 읽지 않는다. 필요한 값은 인자로 받는다.
+4. 외부 요청은 `httpx`로 보내고 시간 제한을 넣는다. **[자동]**
+5. SQL 값은 `?`로 전달한다. 문자열로 이어 붙이지 않는다. **[자동]**
+6. 파일을 읽고 쓸 때 `encoding="utf-8"`을 적는다.
+7. 시각은 UTC로 저장하고 화면에서만 한국 시간으로 바꾼다.
+8. 토큰, 서버 이름, 설치 목록을 로그에 남기지 않는다.
+
+## 4. 셸과 PowerShell
+
+| 항목 | Linux | Windows |
+|---|---|---|
+| 기준 | POSIX `sh`. bash 전용 문법 금지 | Windows PowerShell 5.1 |
+| 검사 | `shellcheck -s sh` | PSScriptAnalyzer |
+| 들여쓰기 | 2칸 | 4칸 |
+| 줄바꿈 | LF | CRLF |
+
+- 변수는 `"$name"`처럼 항상 따옴표로 감싼다.
+- 명령마다 실패 여부를 확인한다. 수집에 실패했는데 종료 코드 0으로 끝나면 안 된다.
+- `.ps1`에는 ASCII 문자만 쓴다. PowerShell 5.1은 BOM 없는 UTF-8 한글을 잘못 읽는다.
+- 받은 값을 명령으로 실행하지 않는다. `eval`, `Invoke-Expression`은 쓰지 않는다.
+
+## 5. 시험
+
+- 시험은 `pytest`로 작성하고, 파일은 `tests/unit/test_<모듈>.py`에 둔다.
+- 함수 이름은 `test_<대상>_<조건>_<결과>` 형식의 영어로 쓴다.
+- 버그를 고칠 때는 **고치기 전에 실패하는 시험**을 먼저 추가한다.
+- 판정 규칙에는 취약한 버전과 패치한 버전을 각각 1개 이상 넣는다.
+- 기본 시험은 인터넷에 접속하지 않는다.
+- KISA 공지 원문은 커밋하지 않는다. 같은 구조로 직접 만든 예시를 `tests/fixtures/`에 둔다.
+
+## 6. 커밋
+
+[Conventional Commits](https://www.conventionalcommits.org/) 형식에 설명은 한국어로 쓴다. **[자동]**
+
+```text
+<종류>(<범위>): <설명>
+
+<이유와 배경>
+
+<이슈 번호 등>
+```
+
+| 종류 | 쓰는 경우 |
+|---|---|
+| `feat` | 기능 추가 |
+| `fix` | 버그 수정 |
+| `refactor` | 동작이 같은 구조 변경 |
+| `perf` | 속도 개선 |
+| `test` | 시험만 변경 |
+| `docs` | 문서만 변경 |
+| `build` | 의존성, 패키징 |
+| `ci` | GitHub Actions |
+| `chore` | 그 밖의 관리 작업 |
+
+범위는 `collector`, `feeds`, `judge`, `web`, `db`, `cli`, `deploy` 중 하나를 쓰고, 여러 곳에 걸치면 생략한다.
+
+- 제목은 72자 이내로 쓰고 마침표를 찍지 않는다.
+- 제목에는 바뀐 동작을 쓴다. "수정", "코드 변경"만 쓰지 않는다.
+- 제목만으로 이유를 알 수 없으면 본문에 적는다.
+- 커밋 하나에는 목적 하나만 담는다. 기능과 그 시험은 같은 커밋에 넣는다.
+- 호환되지 않는 변경은 `feat!:`처럼 `!`를 붙이고 본문에 `BREAKING CHANGE:`를 적는다.
+- 이모지는 쓰지 않는다.
+- AI가 작성하거나 크게 고친 커밋에는 본문 끝에 `Co-Authored-By`로 도구 이름을 남긴다.
+
+```text
+fix(judge): 다른 브랜치의 수정 버전과 비교하지 않도록 변경
+
+Node.js 24.23.0을 22.24.0과 비교해 "영향 없음"으로 판정했다.
+같은 주 버전의 수정 버전이 없으면 "확인 필요"를 반환한다.
+
+Fixes #12
+```
+
+| 나쁜 예 | 좋은 예 |
+|---|---|
+| `fix: 버그 수정` | `fix(collector): 32비트 PowerShell에서 64비트 프로그램 누락 방지` |
+| `update` | `feat(feeds): KNVD 보안공지 RSS 수집 추가` |
+
+## 7. 브랜치
+
+- `main`은 항상 실행 가능한 상태로 둔다. 첫 커밋 이후에는 직접 push하지 않는다.
+- 작업은 `main`에서 만든 짧은 브랜치에서 한다. `develop` 브랜치는 두지 않는다.
+- 이름은 `<종류>/<짧은-영어-설명>`으로 쓴다. 예: `feat/knvd-feed`, `fix/branch-compare`
+- 병합한 브랜치는 지운다.
+
+## 8. PR
+
+1. PR 제목은 커밋 제목과 같은 형식으로 쓴다.
+2. PR 하나에는 목적 하나만 담는다. 바뀐 줄이 400줄을 넘으면 나눌 수 있는지 먼저 본다.
+3. 본문에는 바꾼 이유, 바뀐 동작, 확인한 방법을 적는다.
+4. 병합 전에 검사를 모두 통과하고, 바뀐 내용을 처음부터 다시 읽는다.
+5. **Squash and merge**로 병합한다. PR 하나가 `main`의 커밋 하나가 된다.
+6. AI의 도움을 받은 변경도 작성자가 내용을 이해하고 책임진다.
+
+## 9. 버전
+
+- [SemVer](https://semver.org/lang/ko/)를 따르고 `0.1.0`부터 시작한다.
+- 버전은 `pyproject.toml`에서만 관리하고, 배포할 때 `v0.1.0` 형식의 태그를 만든다.
+- 변경 내역은 GitHub Release에 적는다.
+
+## 10. 올리면 안 되는 것
+
+이 저장소는 공개되어 있다. 커밋 전에 `git diff --staged`로 확인한다.
+
+- 서버 이름, IP, 과제명, 실제 설치 목록
+- 토큰, 비밀번호, 인증서 개인키 **[일부 자동]**
+- KISA 공지 원문
+- `docs/` 아래의 개인 문서 **[자동]**
