@@ -1,11 +1,19 @@
 """일반 프로그램의 취약점을 여러 자료로 판정한다."""
 
-from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from collections.abc import Iterable, Sequence
+from dataclasses import replace
 
-from kisa_secmatch.judge.parsing import Parsed, cve_ranges, kisa_ranges, osv_ranges
+from kisa_secmatch.judge.parsing import Parsed, cve_ranges, kisa_ranges
 from kisa_secmatch.judge.ranges import evaluate
-from kisa_secmatch.models import CveRecord, Evidence, Notice, Outcome, Status, Verdict
+from kisa_secmatch.models import (
+    CveRecord,
+    Evidence,
+    Notice,
+    NoticeRow,
+    Outcome,
+    Status,
+    Verdict,
+)
 from kisa_secmatch.products import Product
 from kisa_secmatch.versions import Version
 
@@ -20,20 +28,33 @@ def kisa_evidence(
 
     ``cve``가 빈 문자열이면 CVE 번호가 없는 줄만 비교한다.
     """
-    rows = [
-        row
-        for row in notice.rows
-        if product.matches_kisa(row.product) and (cve in row.cves or not row.cves)
-    ]
+    own = [row for row in notice.rows if product.matches_kisa(row.product)]
+    rows = [row for row in own if cve in row.cves or not row.cves]
     if not rows:
         return None
+    merged = _merge(rows)
+    outcome = _compare(version, merged)
+    others = _merge([row for row in own if row not in rows])
+    if (
+        outcome.status is Status.NO_DATA
+        and outcome.before_start
+        and not any(item.in_major(version) for item in merged.ranges)
+        and any(item.in_major(version) for item in others.ranges)
+    ):
+        # 이 계열을 살펴본 공지가 이 취약점에는 더 높은 계열만 적었다.
+        reason = "같은 공지에서 이 계열은 다른 취약점에만 적혀 있음"
+        outcome = Outcome(Status.NOT_AFFECTED, reason, before_start=True)
+    basis = " / ".join(dict.fromkeys(" ".join(row.affected.split()) for row in rows))
+    return Evidence("KISA", basis, notice.url, outcome)
+
+
+def _merge(rows: Iterable[NoticeRow]) -> Parsed:
     merged = Parsed()
     for row in rows:
         parsed = kisa_ranges(row.affected, row.fixed)
         merged.ranges += parsed.ranges
         merged.readable = merged.readable and parsed.readable
-    basis = " / ".join(dict.fromkeys(" ".join(row.affected.split()) for row in rows))
-    return Evidence("KISA", basis, notice.url, _compare(version, merged))
+    return merged
 
 
 def cve_evidence(
@@ -52,11 +73,17 @@ def cve_evidence(
             and outcome.status is not Status.AFFECTED
         ):
             outcome = Outcome(Status.UNKNOWN, "범위 밖도 영향받을 수 있다고 적혀 있음")
+        # 적지 않은 버전이 안전하다고 밝힌 자료만 "처음 생긴 버전"의 근거로 쓴다.
+        if (
+            outcome.status is Status.NO_DATA
+            and item.get("defaultStatus") != "unaffected"
+        ):
+            outcome = replace(outcome, before_start=False)
         outcomes.append(outcome)
     if not outcomes:
         return None
     order = [Status.AFFECTED, Status.UNKNOWN, Status.NO_DATA, Status.NOT_AFFECTED]
-    worst = min(outcomes, key=lambda item: order.index(item.status))
+    worst = min(outcomes, key=lambda o: (order.index(o.status), o.before_start))
     return Evidence("CVE 원본", worst.reason, _CVE_PAGE + cve, worst)
 
 
@@ -66,19 +93,10 @@ def missing_cve_evidence(cve: str, reason: str) -> Evidence:
     return Evidence("CVE 원본", reason, _CVE_PAGE + cve, outcome)
 
 
-def osv_evidence(
-    version: Version, cve: str, affected: Iterable[Mapping[str, Any]]
-) -> Evidence:
-    """OSV Bitnami 자료와 비교한다."""
-    outcome = _compare(version, osv_ranges(affected), complete=True)
-    url = f"https://osv.dev/list?q={cve}&ecosystem=Bitnami"
-    return Evidence("OSV", outcome.reason, url, outcome)
-
-
-def _compare(version: Version, parsed: Parsed, *, complete: bool = False) -> Outcome:
+def _compare(version: Version, parsed: Parsed) -> Outcome:
     """해석한 범위와 비교하되, 읽지 못한 부분이 있으면 안전하다고 하지 않는다."""
     if parsed.ranges:
-        outcome = evaluate(version, parsed.ranges, complete=complete)
+        outcome = evaluate(version, parsed.ranges)
     else:
         outcome = Outcome(Status.NO_DATA, "이 버전에 관한 내용이 없음")
     if outcome.status is Status.AFFECTED:

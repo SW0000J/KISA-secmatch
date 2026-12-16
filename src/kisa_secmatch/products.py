@@ -20,7 +20,6 @@ class Product:
     kisa: str
     cve: str
     keyword: str
-    osv: str = ""
     version_from: str = "version"
     other: str = ""
     cves: tuple[str, ...] = ()

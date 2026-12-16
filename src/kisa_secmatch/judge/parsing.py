@@ -1,11 +1,11 @@
-"""KISA 표, CVE 원본, OSV 자료의 영향 범위를 ``Range``로 바꾼다.
+"""KISA 표와 CVE 원본의 영향 범위를 ``Range``로 바꾼다.
 
 읽지 못한 부분은 버리지 않고 ``Parsed.readable``에 남긴다. 호출하는 쪽은 이 값이
 거짓이면 "영향 없음"을 줄 수 없다.
 """
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -207,46 +207,3 @@ def _operator_range(text: str) -> Range | None:
         return _up_to(low, value, None)
     high = parse_exact(value)
     return None if high is None else Range(low=low, high=high)
-
-
-def osv_ranges(affected: Iterable[Mapping[str, Any]]) -> Parsed:
-    """OSV 자료의 ``affected`` 목록을 해석한다."""
-    parsed = Parsed()
-    for item in affected:
-        if item.get("versions"):
-            # 지금은 쓰이지 않는 형식이다. 쓰이기 시작하면 놓치지 않고 알린다.
-            parsed.add(None)
-        spans = item.get("ranges") or []
-        if not spans or not all(span.get("events") for span in spans):
-            parsed.add(None)
-        for span in spans:
-            _osv_events(span.get("events") or [], parsed)
-    return parsed
-
-
-def _osv_events(events: Sequence[Mapping[str, Any]], parsed: Parsed) -> None:
-    low: Version | None = None
-    opened = False
-    for event in events:
-        if "introduced" in event:
-            text = str(event["introduced"])
-            start = None if text == "0" else parse_exact(text)
-            if start is None and text != "0":
-                parsed.add(None)
-                return
-            # 끝이 없이 시작이 또 나오면 더 낮은 시작부터 영향받는 것으로 보고, 그
-            # 밖의 버전은 안전하다고 하지 않는다.
-            parsed.readable = parsed.readable and not opened
-            if not opened or start is None or (low is not None and start < low):
-                low = start
-            opened = True
-            continue
-        last = "last_affected" in event
-        high = parse_exact(str(event.get("last_affected" if last else "fixed", "")))
-        if high is None or not opened:
-            parsed.add(None)
-            return
-        parsed.add(Range(low=low, high=high, inclusive=last))
-        opened = False
-    if opened:
-        parsed.add(Range(low=low))

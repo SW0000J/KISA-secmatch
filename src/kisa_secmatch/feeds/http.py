@@ -1,8 +1,6 @@
 """시간 제한, 재시도, 보관을 적용한 HTTP 요청."""
 
 import time
-import zipfile
-import zlib
 from collections.abc import Callable
 from types import TracebackType
 from typing import Self
@@ -38,8 +36,6 @@ _PARSE_ERRORS = (
     # html.parser가 잘못된 선언을 만나면 낸다.
     AssertionError,
     RuntimeError,
-    zipfile.BadZipFile,
-    zlib.error,
 )
 
 

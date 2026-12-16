@@ -61,7 +61,7 @@ def test_combine_start_version_needs_agreement(
     silent_before_start: bool, expected: Verdict
 ) -> None:
     items = [
-        Evidence("OSV", "", "", Outcome(Status.NOT_AFFECTED, "", before_start=True)),
+        Evidence("KISA", "", "", Outcome(Status.NOT_AFFECTED, "", before_start=True)),
         Evidence(
             "CVE",
             "",
@@ -173,6 +173,103 @@ def test_kisa_unreadable_row_prevents_safe() -> None:
     )
     assert found is not None
     assert found.outcome.status is Status.UNKNOWN
+
+
+OTHER = NoticeRow(("CVE-2026-0002",), "Node.js", "22.23.5 미만", "22.23.5")
+
+
+@pytest.mark.parametrize(
+    ("installed", "others", "expected"),
+    [
+        # 22 계열을 살펴본 공지에서 이 취약점에는 24 계열만 적었다.
+        ("22.23.5", (OTHER,), Status.NOT_AFFECTED),
+        # 20 계열은 공지 어디에도 없어 살펴봤는지 알 수 없다.
+        ("20.1.0", (OTHER,), Status.NO_DATA),
+        ("22.23.5", (), Status.NO_DATA),
+        ("24.22.1", (OTHER,), Status.AFFECTED),
+    ],
+)
+def test_kisa_branch_listed_only_for_other_cve(
+    installed: str, others: tuple[NoticeRow, ...], expected: Status
+) -> None:
+    row = NoticeRow(
+        ("CVE-2026-0001",), "Node.js", "24.22.0 이상 24.22.3 미만", "24.22.3"
+    )
+    found = kisa_evidence(
+        product("Node.js"), v(installed), "CVE-2026-0001", notice(row, *others)
+    )
+    assert found is not None
+    assert found.outcome.status is expected
+
+
+def test_kisa_own_branch_is_not_taken_as_other_cve() -> None:
+    # 이 취약점의 줄에도 22 계열이 있으면 "다른 취약점에만 적혀 있음"이 아니다.
+    rows = [
+        NoticeRow(("CVE-2026-0001",), "Node.js", "22.3.0", ""),
+        NoticeRow(("CVE-2026-0001",), "Node.js", "24.0.0 이상 24.5.0 미만", "24.5.0"),
+        NoticeRow(("CVE-2026-0002",), "Node.js", "22.9.0 미만", "22.9.0"),
+    ]
+    found = kisa_evidence(
+        product("Node.js"), v("22.5.0"), "CVE-2026-0001", notice(*rows)
+    )
+    assert found is not None
+    assert found.outcome.status is not Status.NOT_AFFECTED
+
+
+def test_kisa_second_number_branch_needs_own_row() -> None:
+    # Python은 둘째 자리가 계열이다. 3.9는 공지 어디에도 없다.
+    rows = [
+        NoticeRow(("CVE-2026-0001",), "Python", "3.13.0 이상 3.13.5 미만", "3.13.5"),
+        NoticeRow(("CVE-2026-0002",), "Python", "3.14.0 이상 3.14.2 미만", "3.14.2"),
+    ]
+    found = kisa_evidence(product("Python"), v("3.9.5"), "CVE-2026-0001", notice(*rows))
+    assert found is not None
+    assert found.outcome.status is Status.NO_DATA
+
+
+@pytest.mark.parametrize(
+    ("default", "expected"), [("unaffected", True), ("unknown", False), (None, False)]
+)
+def test_cve_default_status_decides_unlisted_branch(
+    default: str | None, expected: bool
+) -> None:
+    entry = {"version": "24.0.0", "lessThan": "24.22.3", "status": "affected"}
+    item: dict[str, Any] = {"vendor": "nodejs", "product": "node", "versions": [entry]}
+    if default:
+        item["defaultStatus"] = default
+    record = CveRecord((item,))
+    found = cve_evidence(product("Node.js"), v("22.5.0"), "CVE-2026-0001", record)
+    assert found is not None
+    assert found.outcome.before_start is expected
+
+
+def test_cve_item_order_does_not_change_result() -> None:
+    later = {"version": "24.0.0", "lessThan": "24.5.0"}
+    early = {"version": "20.0.0", "lessThan": "20.9.0"}
+    items = [
+        {
+            "vendor": "nodejs",
+            "product": "node",
+            "defaultStatus": "unaffected",
+            "versions": versions,
+        }
+        for versions in ([later], [early, later])
+    ]
+    for order in (items, items[::-1]):
+        found = cve_evidence(
+            product("Node.js"), v("22.5.0"), "CVE-2026-0001", CveRecord(tuple(order))
+        )
+        assert found is not None
+        assert not found.outcome.before_start
+
+
+def test_kisa_single_version_of_other_branch_is_not_safe() -> None:
+    row = NoticeRow(("CVE-2026-0001",), "Node.js", "24.22.0", "24.22.3")
+    found = kisa_evidence(
+        product("Node.js"), v("22.23.5"), "CVE-2026-0001", notice(row, OTHER)
+    )
+    assert found is not None
+    assert found.outcome.status is Status.NO_DATA
 
 
 def test_kisa_row_without_cve_uses_notice_cves() -> None:

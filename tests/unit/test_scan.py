@@ -4,11 +4,9 @@
 확인한다. 실제 사이트 대신 만든 응답을 쓴다.
 """
 
-import io
 import json
-import zipfile
 from collections.abc import Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +22,7 @@ from kisa_secmatch.inventory import (
     parse_inventory,
 )
 from kisa_secmatch.models import Verdict
+from kisa_secmatch.report import render
 from kisa_secmatch.scan import Result, Scanner
 from kisa_secmatch.store import Store
 
@@ -32,6 +31,9 @@ HANCOM = App("한컴오피스 2022 한글", "12.0.0.1", "Hancom", "machine32", "
 CHROME = App("Google Chrome", "100.0.1.1", "Google LLC", "machine32", "")
 WINDOWS = "Windows 11 Version 24H2 for x64-based Systems"
 CVE = "CVE-2026-1000"
+# 설치된 Node.js보다 낮은 버전에서 해결된 취약점
+OLD = ("CVE-2020-0001", "Node.js", "10.0.0 미만", "10.0.0")
+SAFE = (CVE, "Node.js", "18.19.0 미만", "18.19.0")
 
 
 def inventory(*apps: App, build: str = "26100.10251") -> Inventory:
@@ -61,21 +63,6 @@ def cve_record(
 
 def node_cve(cve: str, *versions: dict[str, Any], **extra: Any) -> dict[str, Any]:
     return cve_record(cve, "nodejs", "node", *versions, **extra)
-
-
-def osv_zip(items: dict[str, list[dict[str, str]]]) -> bytes:
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        for cve, events in items.items():
-            entry = {
-                "aliases": [cve],
-                "affected": [
-                    {"package": {"name": "node"}, "ranges": [{"events": events}]}
-                ],
-            }
-            name = f"BIT-node-{cve.removeprefix('CVE-')}.json"
-            archive.writestr(name, json.dumps(entry))
-    return buffer.getvalue()
 
 
 def msrc(*fixes: tuple[str, str | None]) -> dict[str, Any]:
@@ -116,9 +103,6 @@ class Site:
         self.knvd: list[tuple[str, str]] = [
             ("국내 제품 취약점", "https://example.org/1")
         ]
-        self.osv = osv_zip(
-            {"CVE-2020-0001": [{"introduced": "0"}, {"fixed": "10.0.0"}]}
-        )
         self.cves: dict[str, Any] = {
             "CVE-2020-0001": node_cve(
                 "CVE-2020-0001", {"version": "0", "lessThan": "10.0.0"}
@@ -165,8 +149,6 @@ class Site:
         if path.endswith("vulnerabilities.json"):
             found = [{"cveID": f"CVE-2000-{n:04}"} for n in range(1000)]
             return httpx.Response(200, json={"vulnerabilities": found})
-        if path.endswith("all.zip"):
-            return httpx.Response(200, content=self.osv)
         if "/api/cve/" in path:
             if self.cve_down:
                 return httpx.Response(503)
@@ -202,6 +184,7 @@ def verdicts(result: Result, product: str) -> set[Verdict]:
 
 
 def test_patched_products_have_no_findings(site: Site, store: Store) -> None:
+    site.notice = table(OLD)
     result = run(site, store, NODE)
     assert not result.findings
     assert not result.coverage.errors
@@ -221,37 +204,26 @@ def test_linux_inventory_is_refused_until_supported(site: Site, store: Store) ->
     assert not site.requests
 
 
-# 1. OSV가 끝 버전을 시작 버전으로 옮겨 적은 경우
-
-
-def test_osv_start_version_is_checked_with_cve_record(site: Site, store: Store) -> None:
-    site.osv = osv_zip({CVE: [{"introduced": "22.24.0"}, {"fixed": "22.25.0"}]})
-    entry = {
-        "version": "22.24.0",
-        "lessThanOrEqual": "22.24.0",
-        "status": "affected",
-    }
-    site.cves[CVE] = node_cve(CVE, entry)
-    assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
+# 1. KISA 공지는 안전하다고 하지만 CVE 원본으로 확인하지 못한 경우
 
 
 def test_original_with_other_spelling_is_compared(site: Site, store: Store) -> None:
     # CVE-2024-3566의 원본은 제조사와 제품을 모두 "Node.js"로 적었다.
-    site.osv = osv_zip({CVE: [{"introduced": "0"}, {"fixed": "18.19.0"}]})
+    site.notice = table(SAFE)
     entry = {"version": "0", "lessThanOrEqual": "22.23.9"}
     site.cves[CVE] = cve_record(CVE, "Node.js", "Node.js", entry)
     assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
 
 
 def test_original_with_similar_product_needs_check(site: Site, store: Store) -> None:
-    site.osv = osv_zip({CVE: [{"introduced": "0"}, {"fixed": "18.19.0"}]})
+    site.notice = table(SAFE)
     site.cves[CVE] = cve_record(CVE, "OpenJS", "Node.js Runtime", {"version": "1.0"})
     assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
 
 
 @pytest.mark.parametrize("name", ["n/a", "https://github.com/nodejs/node"])
 def test_safe_without_original_is_counted(site: Site, store: Store, name: str) -> None:
-    site.osv = osv_zip({CVE: [{"introduced": "0"}, {"fixed": "18.19.0"}]})
+    site.notice = table(SAFE)
     site.cves[CVE] = cve_record(CVE, "n/a", name, {"version": "n/a"})
     result = run(site, store, NODE)
     assert not result.findings
@@ -259,7 +231,7 @@ def test_safe_without_original_is_counted(site: Site, store: Store, name: str) -
 
 
 def test_cve_server_failure_is_not_safe(site: Site, store: Store) -> None:
-    site.osv = osv_zip({CVE: [{"introduced": "22.24.0"}, {"fixed": "22.25.0"}]})
+    site.notice = table(SAFE)
     site.cve_down = True
     result = run(site, store, NODE)
     assert verdicts(result, "Node.js") == {Verdict.CHECK}
@@ -267,8 +239,7 @@ def test_cve_server_failure_is_not_safe(site: Site, store: Store) -> None:
 
 
 def test_cve_server_failure_stops_requests(site: Site, store: Store) -> None:
-    events = [{"introduced": "30.0.0"}, {"fixed": "30.1.0"}]
-    site.osv = osv_zip({f"CVE-2026-{n}": events for n in range(1000, 1030)})
+    site.notice = table(*((f"CVE-2026-{n}", *SAFE[1:]) for n in range(1000, 1030)))
     site.cve_down = True
     result = run(site, store, NODE)
     assert sum("/api/cve/" in url for url in site.requests) == 9
@@ -276,24 +247,12 @@ def test_cve_server_failure_stops_requests(site: Site, store: Store) -> None:
     assert len(checks) == 30
 
 
-def test_osv_fix_lower_than_cve_record_needs_check(site: Site, store: Store) -> None:
-    site.osv = osv_zip({CVE: [{"introduced": "0"}, {"fixed": "22.20.0"}]})
-    site.cves[CVE] = node_cve(CVE, {"version": "0", "lessThan": "22.24.0"})
-    assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
-
-
-def test_osv_start_only_needs_product_in_cve_record(site: Site, store: Store) -> None:
-    site.osv = osv_zip({CVE: [{"introduced": "22.24.0"}, {"fixed": "22.25.0"}]})
-    site.cves[CVE] = cve_record(CVE, "n/a", "n/a", {"version": "n/a"})
-    assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
-
-
-def test_osv_fix_is_used_when_cve_record_has_no_product(
+def test_notice_start_only_needs_product_in_cve_record(
     site: Site, store: Store
 ) -> None:
-    site.osv = osv_zip({CVE: [{"introduced": "0"}, {"fixed": "22.20.0"}]})
+    site.notice = table((CVE, "Node.js", "22.23.6 이상 22.24.0 미만", "22.24.0"))
     site.cves[CVE] = cve_record(CVE, "n/a", "n/a", {"version": "n/a"})
-    assert not verdicts(run(site, store, NODE), "Node.js")
+    assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
 
 
 # 2. KISA 공지를 해석하지 못한 경우
@@ -303,6 +262,27 @@ def test_notice_table_is_compared(site: Site, store: Store) -> None:
     site.notice = table((CVE, "Node.js", "22.24.0 미만", "22.24.0"))
     site.cves[CVE] = node_cve(CVE, {"version": "0", "lessThan": "22.24.0"})
     assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.AFFECTED}
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ({"version": "24.0.0", "lessThan": "24.22.3"}, set()),
+        ({"version": "0", "lessThan": "24.22.3"}, {Verdict.CHECK}),
+        # 버전 하나만 적은 원본은 언제 생긴 취약점인지 알려 주지 않는다.
+        ({"version": "24.22.0"}, {Verdict.CHECK}),
+    ],
+)
+def test_branch_listed_only_for_other_cve_needs_agreement(
+    site: Site, store: Store, entry: dict[str, Any], expected: set[Verdict]
+) -> None:
+    # CVE 원본도 24 계열부터라고 할 때만 "영향 없음"이다.
+    site.notice = table(
+        (CVE, "Node.js", "24.22.0 이상 24.22.3 미만", "24.22.3"),
+        ("CVE-2020-0001", "Node.js", "22.23.5 미만", "22.23.5"),
+    )
+    site.cves[CVE] = node_cve(CVE, entry, defaultStatus="unaffected")
+    assert verdicts(run(site, store, NODE), "Node.js") == expected
 
 
 def test_error_page_is_reported_and_not_saved(site: Site, store: Store) -> None:
@@ -477,10 +457,44 @@ def test_month_without_this_windows_keeps_other_month(site: Site, store: Store) 
 # 4. 비교할 자료가 없는 제품
 
 
-def test_product_without_data_needs_check(site: Site, store: Store) -> None:
+def test_product_not_in_notices_is_listed_without_finding(
+    site: Site, store: Store
+) -> None:
     result = run(site, store, CHROME)
+    assert not result.findings
+    assert (result.compared[0].name, result.compared[0].count) == (
+        "Google Chrome 100.0.1.1",
+        0,
+    )
+
+
+@pytest.mark.parametrize("path", ["list.do", "view.do", "rss/security/info"])
+def test_missing_notices_are_not_shown_as_no_match(
+    site: Site, store: Store, path: str
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(path):
+            return httpx.Response(503)
+        return site(request)
+
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(answer)) as fetcher:
+        result = Scanner(fetcher, lambda _: None).run(
+            inventory(CHROME, HANCOM), today=date(2026, 12, 16), days=30
+        )
     assert verdicts(result, "Google Chrome") == {Verdict.CHECK}
-    assert result.compared[0].count == 0
+    assert result.coverage.errors
+    page = render(result, datetime.now(UTC))
+    assert "KISA 공지에 없음" not in page
+    assert "찾지 못함" not in page
+
+
+def test_missing_notice_is_reported_beside_safe_result(
+    site: Site, store: Store
+) -> None:
+    # 다른 취약점 하나가 안전하다고 해서 읽지 못한 공지까지 안전한 것은 아니다.
+    site.detail_page = "점검 중"
+    patched = App("한컴오피스 2022", "12.0.0.1", "Hancom", "machine32", "12.0.0.4426")
+    assert verdicts(run(site, store, patched), "한컴오피스") == {Verdict.CHECK}
 
 
 def test_known_cve_is_compared_without_list(site: Site, store: Store) -> None:
@@ -525,24 +539,6 @@ def test_domestic_notices_with_same_link_are_kept(site: Site, store: Store) -> N
 # 8, 9. 깨진 응답
 
 
-def damaged(body: bytes) -> bytes:
-    """압축 목록은 정상이고 내용만 깨진 파일을 만든다."""
-    return body[:60] + bytes(byte ^ 0xFF for byte in body[60:90]) + body[90:]
-
-
-@pytest.mark.parametrize("broken_zip", [b"PK broken", None])
-def test_broken_zip_is_reported_and_recovers(
-    site: Site, store: Store, broken_zip: bytes | None
-) -> None:
-    good = site.osv
-    site.osv = broken_zip or damaged(good)
-    broken = run(site, store, NODE)
-    assert broken.coverage.errors
-    assert verdicts(broken, "Node.js") == {Verdict.CHECK}
-    site.osv = good
-    assert not run(site, store, NODE).findings
-
-
 @pytest.mark.parametrize(
     "record",
     [
@@ -553,7 +549,7 @@ def test_broken_zip_is_reported_and_recovers(
     ],
 )
 def test_broken_cve_record_is_not_safe(site: Site, store: Store, record: Any) -> None:
-    site.osv = osv_zip({CVE: [{"introduced": "22.24.0"}, {"fixed": "22.25.0"}]})
+    site.notice = table(SAFE)
     site.cves[CVE] = record or [1]
     result = run(site, store, NODE)
     assert verdicts(result, "Node.js") == {Verdict.CHECK}
@@ -562,7 +558,7 @@ def test_broken_cve_record_is_not_safe(site: Site, store: Store, record: Any) ->
 
 def test_cve_null_values_are_allowed(site: Site, store: Store) -> None:
     entry = {"version": "0", "lessThan": "22.24.0", "changes": None}
-    site.osv = osv_zip({CVE: [{"introduced": "0"}, {"fixed": "22.24.0"}]})
+    site.notice = table((CVE, "Node.js", "22.24.0 미만", "22.24.0"))
     site.cves[CVE] = node_cve(CVE, entry)
     site.cves[CVE]["containers"]["cna"]["metrics"] = [{"cvssV3_1": {"baseScore": None}}]
     assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.AFFECTED}
@@ -570,6 +566,7 @@ def test_cve_null_values_are_allowed(site: Site, store: Store) -> None:
 
 @pytest.mark.parametrize("score", ["높음", 10**400])
 def test_broken_score_is_reported(site: Site, store: Store, score: Any) -> None:
+    site.notice = table(OLD)
     site.cves["CVE-2020-0001"]["containers"]["cna"]["metrics"] = [
         {"cvssV3_1": {"baseScore": score}}
     ]

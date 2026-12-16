@@ -7,7 +7,8 @@ import webbrowser
 from datetime import UTC, datetime
 from pathlib import Path
 
-from kisa_secmatch.feeds.http import Fetcher
+from kisa_secmatch.feeds.http import DAY, Fetcher
+from kisa_secmatch.feeds.kisa import KNVD_SAVED
 from kisa_secmatch.inventory import InventoryError, collect, parse_inventory
 from kisa_secmatch.models import Verdict
 from kisa_secmatch.report import group, render
@@ -35,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kisa-secmatch",
-        description="이 PC의 프로그램을 취약점 자료, KISA 보안공지와 비교합니다.",
+        description="KISA 보안공지에 나온 취약점이 이 PC에 있는지 확인합니다.",
     )
     parser.add_argument(
         "--inventory", type=Path, help="새로 수집하지 않고 이 수집 결과 파일을 사용"
@@ -68,6 +69,8 @@ def _scan(args: argparse.Namespace) -> int:
     now = datetime.now(UTC)
     store = Store(data / "feeds.db")
     try:
+        # 가장 오래 쓰는 자료(공지 본문)도 14일마다 다시 받으므로 30일이면 충분하다.
+        store.prune(30 * DAY, keep=KNVD_SAVED)
         with Fetcher(store) as fetcher:
             scanner = Scanner(fetcher, print)
             result = scanner.run(inventory, today=now.date(), days=args.days)

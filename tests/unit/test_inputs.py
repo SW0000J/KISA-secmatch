@@ -1,5 +1,6 @@
 """수집 결과, 공지 해석, 결과 화면, 요청 처리 시험."""
 
+import sqlite3
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -267,7 +268,13 @@ def result(url: str, text: str) -> Result:
         (Evidence("KISA", text, url, outcome),),
     )
     coverage = Coverage(errors=[text], unmapped=[text])
-    return Result(parse_inventory(EXAMPLE), [finding], coverage, [], 1)
+    return Result(parse_inventory(EXAMPLE), [finding], coverage, [], 1, 1, 90)
+
+
+def test_report_states_checked_period() -> None:
+    page = render(result("https://example.org", "제품"), datetime.now(UTC))
+    assert "최근 90일의 KISA 보안공지" in page
+    assert "공지에 없는 취약점은 점검하지 않습니다" in page
 
 
 @pytest.mark.parametrize("url", ["javascript:alert(1)", "http://[x"])
@@ -312,6 +319,20 @@ def test_fetch_replaces_broken_saved_response(tmp_path: Path) -> None:
     store.put("https://example.org", b"bad")
     with fetcher(store, 200, b"good") as source:
         assert source.get("https://example.org", max_age=60, parse=good) == b"good"
+    store.close()
+
+
+def test_store_prunes_old_responses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(tmp_path / "feeds.db")
+    monkeypatch.setattr("time.time", lambda: 0.0)
+    store.put("https://example.org/old", b"1")
+    store.put("https://example.org/rss#saved", b"2")
+    monkeypatch.setattr("time.time", lambda: 100.0)
+    store.put("https://example.org/new", b"3")
+    store.prune(50, keep="https://example.org/rss#")
+    assert store.bodies("https://example.org/") == [b"3", b"2"]
     store.close()
 
 
@@ -362,6 +383,42 @@ def test_notices_stop_after_period_despite_pinned_post(tmp_path: Path) -> None:
     assert [notice.id for notice in notices] == ["900", "103", "102"]
     assert requested == ["1", "2"]
     assert not warnings
+
+
+def test_notices_before_failed_page_are_kept(tmp_path: Path) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("pageIndex") == "2":
+            return httpx.Response(503)
+        number = request.url.params.get("nttId")
+        page = DETAIL.replace('value="7"', f'value="{number}"')
+        listed = board_page(("103", "2026-12-13"))
+        return httpx.Response(200, text=page if number else listed)
+
+    store = Store(tmp_path / "feeds.db")
+    warnings: list[str] = []
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(answer)) as source:
+        notices = fetch_notices(
+            source, today=date(2026, 12, 16), days=30, warn=warnings.append
+        )
+    store.close()
+    assert [notice.id for notice in notices] == ["103"]
+    assert len(warnings) == 1
+
+
+def test_busy_database_does_not_stop_run(tmp_path: Path) -> None:
+    store = Store(tmp_path / "feeds.db")
+    store.put("https://example.org/old", b"1")
+    other = sqlite3.connect(tmp_path / "feeds.db")
+    reader = other.execute("SELECT url FROM responses")
+    reader.fetchone()
+    store.put("https://example.org/new", b"2")
+    other.execute("BEGIN")
+    other.execute("SELECT count(*) FROM responses").fetchone()
+    store.prune(-1, keep="x")
+    other.close()
+    store.prune(-1, keep="x")
+    assert store.bodies("https://") == []
+    store.close()
 
 
 @pytest.mark.parametrize(
