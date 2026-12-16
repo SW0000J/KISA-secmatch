@@ -94,6 +94,8 @@ def test_rpm_inventory_keeps_module() -> None:
         ("pkg\tdeb\tnginx", "pkg\trpm\tnginx"),
         ("pkg\tdeb\tnginx", "pkg\tdeb\t"),
         ("pkg\tdeb\tnginx\t1.27.3-1~noble", "pkg\tdeb\tnginx\t"),
+        # 손상된 글자를 바꿔 읽은 버전으로는 비교할 수 없다.
+        ("1.27.3-1~noble\tamd64", "1.27\ufffd3-1~noble\tamd64"),
         ("ubuntu\t24.04", "ubuntu\t"),
         ("source\tdpkg\t3", "source\tdpkg\t4"),
         ("source\tdpkg", "source\tother"),

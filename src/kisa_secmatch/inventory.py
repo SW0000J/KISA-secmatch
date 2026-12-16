@@ -184,8 +184,11 @@ def _check_count(sources: list[list[str]], names: tuple[str, ...], count: int) -
 
 def _check_packages(sources: list[list[str]], packages: tuple[Package, ...]) -> None:
     kinds = {package.kind for package in packages}
-    if not all(package.name and package.version for package in packages):
-        raise InventoryError("이름이나 버전이 없는 패키지가 있습니다.")
+    for package in packages:
+        if not package.name or not package.version:
+            raise InventoryError("이름이나 버전이 없는 패키지가 있습니다.")
+        if "\ufffd" in package.name + package.version:
+            raise InventoryError("이름이나 버전이 손상된 패키지가 있습니다.")
     if kinds not in ({"deb"}, {"rpm"}):
         raise InventoryError("패키지 종류가 없거나 섞여 있습니다.")
     _check_count(sources, ("dpkg",) if kinds == {"deb"} else ("rpm",), len(packages))

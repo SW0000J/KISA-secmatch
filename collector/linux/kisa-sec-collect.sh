@@ -51,7 +51,7 @@ find_origins() {
   set -- -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=
   apt-cache "$@" policy >sources 2>apt-stderr || return 1
   # 이름 형식이 맞는 것만 인자로 넘긴다.
-  awk -F '\t' '$2 !~ /^.[nc]/ && $1 ~ /^[a-z0-9][a-z0-9+.:-]*$/ { print $1 }' packages |
+  awk -F '\t' '$2 !~ /^.[nc]/ && $1 ~ /^[a-z0-9][a-z0-9+.:_-]*$/ { print $1 }' packages |
     xargs apt-cache "$@" policy >versions 2>>apt-stderr || return 1
   awk '
     function rest(  text, i) {
@@ -143,7 +143,9 @@ collect_rpm() {
   rpm --querytags >tags
   module=
   if grep -qx MODULARITYLABEL tags; then module='%{MODULARITYLABEL}'; fi
-  rpm -qa --qf "%{NAME}\\t\\t%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{ARCH}\\t%{SOURCERPM}\\t\\t$module\\t%{VENDOR}\\n" \
+  # 서명이 오래된 외부 패키지는 새 rpm이 오류를 내고 목록에서 뺀다. 설치된 것을
+  # 빠짐없이 적는 것이 목적이므로 서명은 확인하지 않는다.
+  rpm -qa --nosignature --nodigest --qf "%{NAME}\\t\\t%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{ARCH}\\t%{SOURCERPM}\\t\\t$module\\t%{VENDOR}\\n" \
     >all 2>stderr
   # rpm은 목록을 읽다가 멈춰도 종료 코드 0으로 끝난다. 오류 문구로 확인한다.
   if grep -qi '^error:' stderr; then
@@ -179,11 +181,13 @@ release=/etc/os-release
 # 결과와 같은 폴더에서 만들어야 마지막에 한 번에 바꿀 수 있다.
 work=$(mktemp -d "$output.XXXXXX") || fail "$EXIT_CONFIG" 'Cannot write to the output folder.'
 # 안으로 들어가 상대 경로만 쓴다. 결과 폴더의 주인이 임시 폴더를 링크로 바꿔도
-# 다른 파일을 덮어쓰지 않는다.
+# 다른 파일을 덮어쓰지 않는다. 2700은 setgid 폴더 안에 만들었을 때의 권한이다.
 cd "$work"
-if [ "$(stat -c %u .)" != "$(id -u)" ] || [ -n "$(ls -A)" ]; then
-  fail "$EXIT_CONFIG" 'The temporary folder was changed by another user.'
-fi
+case $(stat -c '%u:%a' .) in
+  "$(id -u):700" | "$(id -u):2700") ;;
+  *) fail "$EXIT_CONFIG" 'The output folder is not safe or is a network share. Save to a local folder and copy the file.' ;;
+esac
+[ -z "$(ls -A)" ] || fail "$EXIT_CONFIG" 'The temporary folder is not empty.'
 : >stderr
 : >apt-stderr
 : >origins
@@ -202,6 +206,11 @@ tr '\t' ' ' <os-clean >os
   read -r version
   read -r pretty
 } <os
+
+if [ -z "$id" ] || [ -z "$version" ]; then
+  # Debian testing처럼 버전이 없으면 어느 배포판 자료와 비교할지 정할 수 없다.
+  fail "$EXIT_CONFIG" 'os-release has no ID or VERSION_ID.'
+fi
 
 printf 'os\tlinux\t%s\t%s\t%s\t%s\t%s\n' \
   "$id" "$version" "$(uname -r)" "$(uname -m)" "$pretty" >rows

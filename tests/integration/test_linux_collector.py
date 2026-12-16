@@ -189,6 +189,21 @@ def test_device_file_is_not_replaced(image: str) -> None:
     assert run(image, command).split() == ["2", "2", "kept"]
 
 
+@pytest.mark.parametrize("image", [DEB["debian 13"], RPM["rocky 9"]])
+def test_unsuitable_system_or_folder_is_refused(image: str) -> None:
+    shared = replace("mktemp", "mkdir /shared; chmod 777 /shared; echo /shared")
+    command = f"""
+    collect() {{ sh /collector/kisa-sec-collect.sh /tmp/result.tsv; echo "$?"; }}
+    cp "$(command -v mktemp)" /real-mktemp {shared}
+    collect
+    cp /real-mktemp "$(command -v mktemp)"
+    sed -i /^VERSION_ID=/d /etc/os-release
+    collect
+    ls /tmp/result.tsv* 2>/dev/null || echo none
+    """
+    assert run(image, command).split() == ["2", "2", "none"]
+
+
 @pytest.mark.parametrize("image", [DEB["ubuntu 24.04"], RPM["rocky 9"]])
 def test_swapped_folder_does_not_overwrite_other_files(image: str) -> None:
     # 결과 폴더의 주인이 수집 도중 임시 폴더를 링크가 든 폴더로 바꾸는 상황이다.
