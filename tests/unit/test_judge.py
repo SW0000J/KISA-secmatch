@@ -115,6 +115,43 @@ def test_similar_name_is_not_matched(name: str) -> None:
     assert not [p for p in load_products() if p.matches_app(app)]
 
 
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("Google Chrome", "o Chrome에서 발생하는 취약점"),
+        ("Python", "o Python에서 발생하는 취약점"),
+        ("Java SE (Oracle JDK)", "Oracle Java SE의 취약점"),
+        ("Java SE (Oracle JDK)", "JDK를 사용하는 경우"),
+        ("Go", "Go의 표준 라이브러리"),
+        ("한컴오피스 2022", "한글 2022 취약점"),
+        ("한컴오피스 2022", "한컴\xa0오피스 취약점"),
+    ],
+)
+def test_name_before_korean_particle_is_found(name: str, text: str) -> None:
+    assert product(name).mentioned_in(text)
+
+
+@pytest.mark.parametrize(
+    ("name", "vendor", "cve_product"),
+    [
+        ("Node.js", "nodejs", "node"),
+        ("Node.js", "Node.js", "Node.js"),
+        ("Go", "Go standard library", "net/http"),
+        ("Go", "Golang", "Go"),
+    ],
+)
+def test_original_product_names(name: str, vendor: str, cve_product: str) -> None:
+    assert product(name).matches_cve(vendor, cve_product)
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [("Go", "Google Cloud"), ("Git", "GitLab의 취약점"), ("Python", "MicroPython의")],
+)
+def test_longer_name_is_not_found(name: str, text: str) -> None:
+    assert not product(name).mentioned_in(text)
+
+
 def notice(*rows: NoticeRow) -> Notice:
     cves = tuple(cve for row in rows for cve in row.cves)
     return Notice("1", "시험 공지", "https://example.org", "2026-01-01", cves, rows)
@@ -247,6 +284,16 @@ def test_windows_build(build: str, updates: set[str], expected: Status) -> None:
     results = judge_windows(windows(build), frozenset(updates), DOCUMENT)
     assert results is not None
     assert results[0].outcome.status is expected
+
+
+def test_windows_servicing_stack_build_is_not_a_fix() -> None:
+    document = msrc(
+        ("Servicing Stack Update", "10.0.26100.10100", "5000003"),
+        ("Security Update", "10.0.26100.10251", "5000001"),
+    )
+    results = judge_windows(windows("26100.10200"), frozenset(), document)
+    assert results is not None
+    assert results[0].outcome.status is Status.AFFECTED
 
 
 def test_windows_not_in_document_is_none() -> None:

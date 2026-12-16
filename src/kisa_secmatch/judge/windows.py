@@ -61,7 +61,9 @@ def judge_windows(
         fixes = [
             fix
             for fix in item.get("Remediations") or []
-            if fix.get("FixedBuild") and ids & set(fix["ProductID"])
+            if fix.get("FixedBuild")
+            and ids & set(fix["ProductID"])
+            and not _is_servicing_stack(fix)
         ]
         if fixes:
             results.append(_judge(item["CVE"], info.build, updates, fixes))
@@ -114,6 +116,11 @@ def _is_affected(item: Mapping[str, Any], ids: set[str]) -> bool:
         status.get("Type") == _KNOWN_AFFECTED and ids & set(status["ProductID"])
         for status in item["ProductStatuses"]
     )
+
+
+def _is_servicing_stack(fix: Fix) -> bool:
+    """업데이트 설치 프로그램만 고치는 항목은 Windows의 수정 빌드가 아니다."""
+    return "servicing stack" in str(fix.get("SubType", "")).casefold()
 
 
 def _is_hotpatch(fix: Fix) -> bool:

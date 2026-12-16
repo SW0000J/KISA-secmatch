@@ -33,6 +33,8 @@ from kisa_secmatch.versions import Version
 _MSRC_MONTHS = 2
 _MSRC_PAGE = "https://msrc.microsoft.com/update-guide/vulnerability/"
 _MAX_FAILURES = 3
+_ORIGINALS = {"CVE 원본", "MSRC"}
+_NO_NAME = {"", "n/a", "unknown", "unspecified"}
 
 
 @dataclass(frozen=True)
@@ -97,7 +99,11 @@ class Scanner:
 
         findings = [finding for _, members in groups for finding in members]
         shown = [f for f in findings if f.verdict is not Verdict.NOT_AFFECTED]
-        self._coverage.not_affected = len(findings) - len(shown)
+        safe = [f for f in findings if f.verdict is Verdict.NOT_AFFECTED]
+        self._coverage.not_affected = len(safe)
+        self._coverage.unconfirmed = sum(
+            all(e.source not in _ORIGINALS for e in f.evidence) for f in safe
+        )
         compared = [
             Compared(name, sum(bool(f.evidence) for f in members))
             for name, members in groups
@@ -180,7 +186,10 @@ class Scanner:
             evidence.append(missing_cve_evidence(cve, reason))
         elif found := cve_evidence(item.product, version, cve, record):
             evidence.append(found)
-        elif not evidence:
+        elif name := _similar_name(item.product, record):
+            reason = f"원본의 제품 이름 '{name[:80]}'이 이 제품인지 확인하지 못함"
+            evidence.append(missing_cve_evidence(cve, reason))
+        elif not evidence and _has_product_name(record):
             return None
         elif all(e.outcome.before_start for e in evidence):
             reason = "원본에서 이 제품을 찾지 못함"
@@ -340,6 +349,26 @@ def _linked_cves(product: Product, notice: Notice) -> tuple[list[str], bool]:
     return list(dict.fromkeys(cves)), True
 
 
+def _similar_name(product: Product, record: CveRecord) -> str:
+    """대응표와 다르지만 이 제품일 수 있는 이름을 원본에서 찾는다.
+
+    제조사가 없는 오래된 자료는 버전을 문장으로 적어 비교할 수 없으므로 제외한다.
+    """
+    for item in record.affected:
+        name = str(item.get("product") or "")
+        vendor = str(item.get("vendor") or "").casefold()
+        if vendor not in _NO_NAME and product.mentioned_in(name):
+            return name
+    return ""
+
+
+def _has_product_name(record: CveRecord) -> bool:
+    return any(
+        str(item.get("product") or "").casefold() not in _NO_NAME
+        for item in record.affected
+    )
+
+
 def _possible_mentions(product: Product, notice: Notice, matched: bool) -> list[str]:
     """정확히 연결하지 못했지만 이 제품일 수 있는 내용을 찾는다."""
     names = {
@@ -355,6 +384,8 @@ def _possible_mentions(product: Product, notice: Notice, matched: bool) -> list[
         reasons.append("공지의 해석하지 못한 내용에 제품 이름이 있음")
     elif not matched and not names and product.mentioned_in(notice.title):
         reasons.append("공지 제목에 제품 이름이 있지만 버전 표에서 찾지 못함")
+    elif not matched and not names and product.mentioned_in(notice.text):
+        reasons.append("공지 본문에 제품 이름이 있지만 버전 표에서 찾지 못함")
     return reasons
 
 

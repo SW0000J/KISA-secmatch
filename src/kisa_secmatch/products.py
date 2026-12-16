@@ -37,9 +37,12 @@ class Product:
 
     def mentioned_in(self, text: str) -> bool:
         """이 제품일 수 있는 이름이 문장에 있는지 확인한다."""
+        # ASCII로 정하지 않으면 "Python에서"의 조사까지 한 단어로 보아 놓친다.
+        flags = re.IGNORECASE | re.ASCII
+        text = " ".join(text.split())
         if self.other:
-            text = re.sub(self.other, " ", text, flags=re.IGNORECASE)
-        return re.search(self.keyword, text, re.IGNORECASE) is not None
+            text = re.sub(self.other, " ", text, flags=flags)
+        return re.search(self.keyword, text, flags) is not None
 
     def matches_cve(self, vendor: str, product: str) -> bool:
         """CVE 원본의 제품이 이 제품인지 확인한다."""

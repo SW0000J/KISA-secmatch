@@ -19,10 +19,10 @@ class Range:
         low: 시작 버전. 없으면 ``None``.
         high: 끝 버전. 없으면 ``None``.
         inclusive: 끝 버전도 영향받는지 여부.
-        exact: ``high`` 버전 하나만 적힌 자료인지 여부.
+        exact: 버전 하나만 적힌 자료인지 여부. ``low``와 ``high``가 같다.
         fixed: 자료에 따로 적힌 해결 버전.
-        whole_branch: ``22.*``처럼 계열 전체가 영향받는지 여부. 이때 ``high``는
-            다음 계열의 시작이며 수정 버전이 아니다.
+        branch: ``22.*``처럼 계열 전체가 영향받을 때 그 계열. ``high``는 그 계열의
+            해결 버전이고, 없으면 다음 계열의 시작이다.
     """
 
     low: Version | None = None
@@ -30,7 +30,24 @@ class Range:
     inclusive: bool = False
     exact: bool = False
     fixed: Version | None = None
-    whole_branch: bool = False
+    branch: Version | None = None
+
+    @property
+    def valid(self) -> bool:
+        """비어 있거나 끝이 0인 범위는 잘못 적힌 자료다."""
+        if self.high is None:
+            return True
+        if not any(number for _, number, _, _ in self.high.tokens):
+            return False
+        if self.low is None or self.low < self.high:
+            return True
+        return self.inclusive and self.low == self.high
+
+    def in_branch(self, version: Version) -> bool:
+        """전체가 영향받는 계열에 속하는지 확인한다."""
+        return self.branch is not None and (
+            version == self.branch or version.extends(self.branch)
+        )
 
     def below_high(self, version: Version) -> bool:
         """끝 버전 안에 있는지 확인한다.
@@ -48,9 +65,10 @@ class Range:
     @property
     def target(self) -> Version | None:
         """수정된 것으로 볼 수 있는 첫 버전."""
-        if self.whole_branch:
-            return None
-        return self.fixed if self.fixed is not None else self.high
+        if self.fixed is not None:
+            return self.fixed
+        # 버전 하나나 계열 전체만 적힌 자료는 언제 고쳤는지 알려 주지 않는다.
+        return None if self.exact or self.branch is not None else self.high
 
     def passed(self, version: Version) -> bool:
         """범위를 확실히 지났는지 확인한다."""
@@ -80,21 +98,11 @@ def evaluate(
         판정과 이유. 범위를 지났는지 불분명하면 ``UNKNOWN``, 이 버전에 관한 내용이
         자료에 없으면 ``NO_DATA``.
     """
-    exact = [item for item in ranges if item.exact]
-    for item in exact:
-        if version == item.high:
-            return Outcome(
-                Status.AFFECTED, f"{item.high} 버전이 명시됨", _fix(item, version)
-            )
-    spans = [item for item in ranges if not item.exact]
-    if not spans:
-        return Outcome(Status.NO_DATA, "자료에 특정 버전만 적혀 있음")
-
-    for item in spans:
-        bounded = item.low is not None or item.high is None
+    for item in ranges:
+        bounded = item.low is not None or item.high is None or item.in_branch(version)
         if bounded and item.contains(version):
             return _affected(item, version)
-    for item in spans:
+    for item in ranges:
         after_low = item.low is None or version >= item.low
         if after_low and not item.below_high(version) and not item.passed(version):
             reason = f"{item.high or item.target} 이후의 수정 여부가 불분명함"
@@ -102,7 +110,7 @@ def evaluate(
 
     # 주 버전이 같은 범위끼리만 비교해 계열을 정한다. 8u511과 8u511-perf처럼 다른
     # 주 버전의 세부 표기가 이 버전의 계열 구분에 영향을 주지 않게 한다.
-    near = [item for item in spans if _same_major(version, item.target)]
+    near = [item for item in ranges if _same_major(version, item.target)]
     depth = _branch_depth(near)
     fixed = [
         item.target
@@ -111,18 +119,22 @@ def evaluate(
         and item.target.branch(depth) == version.branch(depth)
         and item.passed(version)
     ]
-    open_spans = [item for item in spans if item.contains(version)]
+    open_spans = [item for item in ranges if item.contains(version)]
     if open_spans and not fixed:
         return _affected(min(open_spans, key=_end), version)
     # 시작 없이 끝만 적힌 범위는 낮은 계열까지 포함한다. 주 버전이 다르면 다른
     # 계열의 기준으로 볼 수 있지만, 같으면 어느 쪽이 맞는지 알 수 없다.
     if any(_same_major(version, item.high) for item in open_spans):
         return Outcome(Status.UNKNOWN, "같은 주 버전에 더 높은 수정 버전이 있음")
+    exact = [item for item in ranges if item.exact]
     if any(_same_major(version, e.high) and version < _end(e) for e in exact):
         return Outcome(Status.UNKNOWN, "같은 주 버전의 더 높은 버전이 영향받음")
     if fixed:
         return Outcome(Status.NOT_AFFECTED, f"{max(fixed)}에서 수정됨", max(fixed))
-    if all(item.passed(version) for item in spans):
+    spans = [item for item in ranges if not item.exact]
+    if not spans:
+        return Outcome(Status.NO_DATA, "자료에 특정 버전만 적혀 있음")
+    if all(item.passed(version) for item in ranges):
         last = max(_end(item) for item in ranges)
         return Outcome(Status.NOT_AFFECTED, f"영향 범위({last})보다 높음", last)
 
@@ -138,8 +150,11 @@ def evaluate(
 
 
 def _affected(item: Range, version: Version) -> Outcome:
-    if item.whole_branch:
-        return Outcome(Status.AFFECTED, f"{item.high} 미만 계열 전체")
+    if item.exact:
+        fix = _fix(item, version)
+        return Outcome(Status.AFFECTED, f"{item.high} 버전이 명시됨", fix)
+    if item.branch is not None and item.fixed is None:
+        return Outcome(Status.AFFECTED, f"{item.branch} 계열 전체")
     if item.high is None:
         fix = item.fixed
         reason = f"{fix} 미만" if fix else "수정 버전이 적혀 있지 않음"

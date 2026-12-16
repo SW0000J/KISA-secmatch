@@ -35,6 +35,8 @@ _PARSE_ERRORS = (
     AttributeError,
     ArithmeticError,
     EOFError,
+    # html.parser가 잘못된 선언을 만나면 낸다.
+    AssertionError,
     RuntimeError,
     zipfile.BadZipFile,
     zlib.error,

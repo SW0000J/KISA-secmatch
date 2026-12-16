@@ -29,8 +29,10 @@ class _Tables(HTMLParser):
         super().__init__()
         self.in_body: list[bool] = []
         self.body: list[str] = []
+        self.outside: list[str] = []
         self.has_body = False
         self._depth = 0
+        self._open_tables = 0
         self.tables: list[list[list[str]]] = []
         self.links: list[list[str]] = []
         self._cell: list[str] | None = None
@@ -42,6 +44,11 @@ class _Tables(HTMLParser):
                 self._depth += 1
                 self.has_body = True
         if tag == "table":
+            self._open_tables += 1
+            if self._cell is not None:
+                # 칸 안에 표가 또 있으면 그 칸의 글을 따로 남긴다.
+                self.outside.append("".join(self._cell))
+                self._cell = None
             self.tables.append([])
             self.in_body.append(self._depth > 0)
         elif tag == "tr" and self.tables:
@@ -57,15 +64,24 @@ class _Tables(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag == "div" and self._depth:
             self._depth -= 1
+        if tag == "table" and self._open_tables:
+            self._open_tables -= 1
         if tag in {"td", "th"} and self._cell is not None:
             lines = "".join(self._cell).split("\n")
             text = "\n".join(filter(None, (" ".join(line.split()) for line in lines)))
             self.tables[-1][-1].append(text)
             self._cell = None
 
+    @property
+    def complete(self) -> bool:
+        """본문이 있고 끝까지 닫혔는지 확인한다. 중간에 잘린 응답은 닫히지 않는다."""
+        return self.has_body and self._depth == 0
+
     def handle_data(self, data: str) -> None:
         if self._depth:
             self.body.append(data)
+            if not self._open_tables:
+                self.outside.append(data)
         if self._cell is not None:
             # 원본 HTML의 줄바꿈은 화면에서 공백이다.
             self._cell.append(data.replace("\n", " "))
@@ -103,6 +119,7 @@ class Detail:
     cves: tuple[str, ...] = ()
     rows: tuple[NoticeRow, ...] = ()
     unread: str = ""
+    text: str = ""
 
 
 def parse_detail(page: bytes, number: str) -> Detail:
@@ -116,8 +133,8 @@ def parse_detail(page: bytes, number: str) -> Detail:
     html = page.decode("utf-8")
     parser = _Tables()
     parser.feed(html)
-    if not parser.has_body or f'value="{number}"' not in html:
-        raise FeedError("공지 본문이 없습니다.")
+    if not parser.complete or f'value="{number}"' not in html:
+        raise FeedError("공지 본문이 없거나 중간에 잘렸습니다.")
     rows: list[NoticeRow] = []
     unread: list[str] = []
     found = False
@@ -143,7 +160,11 @@ def parse_detail(page: bytes, number: str) -> Detail:
                 )
             )
     text = " ".join(parser.body)
-    return Detail(find_cves(text), tuple(rows), "\n".join(unread) if found else text)
+    if not found:
+        return Detail(find_cves(text), unread=text)
+    # 참고 링크의 git.kernel.org 같은 주소를 제품 이름으로 보지 않는다.
+    outside = re.sub(r"https?://\S+", " ", " ".join(parser.outside))
+    return Detail(find_cves(text), tuple(rows), "\n".join(unread), outside)
 
 
 def _columns(header: list[str]) -> tuple[int, int, int | None, int | None] | None:
@@ -180,9 +201,15 @@ def fetch_notices(
         recent = [item for item in fresh if item[2] >= oldest]
         for number, title, day in recent:
             notices[number] = _fetch_notice(fetcher, number, title, day, warn)
+        if not fresh:
+            # 다음 쪽을 요청해도 같은 글만 오면 목록을 끝까지 읽지 못한 것이다.
+            warn("보안공지 목록의 다음 쪽을 읽지 못해 일부만 수집했습니다.")
         if not recent:
-            return list(notices.values())
-    warn("보안공지 목록이 너무 길어 일부만 수집했습니다.")
+            break
+    else:
+        warn("보안공지 목록이 너무 길어 일부만 수집했습니다.")
+    if not notices:
+        warn(f"최근 {days}일의 보안공지를 찾지 못했습니다.")
     return list(notices.values())
 
 
@@ -197,7 +224,16 @@ def _fetch_notice(
         )
     except FeedError as error:
         warn(f"공지를 읽지 못했습니다: {title} ({error})")
-    return Notice(number, title, url, day, detail.cves, detail.rows, detail.unread)
+    return Notice(
+        id=number,
+        title=title,
+        url=url,
+        published=day,
+        cves=detail.cves,
+        rows=detail.rows,
+        unread=detail.unread,
+        text=detail.text,
+    )
 
 
 def parse_knvd(body: bytes) -> list[Notice]:

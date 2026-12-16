@@ -44,6 +44,10 @@ def kisa(*rows: tuple[str, str]) -> list[Range]:
         ("8u401", "8u511"),
         ("3.14.0a1", "3.14.0b3"),
         ("3.14.0rc1", "3.14.0"),
+        ("1.27rc1", "1.27.0-rc.2"),
+        ("1.27.0-rc.2", "1.27rc3"),
+        ("1.27.0-0", "1.27.0-alpha1"),
+        ("1.26.9", "1.27.0-0"),
         ("26100.10187", "26100.10251"),
     ],
 )
@@ -102,7 +106,7 @@ OPENSSL = [
         ("2026.4", [("2026.2.1 이하", "2026.4")], SAFE),
         ("5.0", [("모든 버전", "패치 예정")], AFFECTED),
         ("10.3.26", [("10.3.26", "10.3.27")], AFFECTED),
-        ("10.3.20", [("10.3.26", "10.3.27")], NO_DATA),
+        ("10.3.20", [("10.3.26", "10.3.27")], UNKNOWN),
         # 같은 주 버전의 줄이 둘이면 어느 계열인지 알 수 없다.
         ("22.23.5", [("22.23.4 미만", ""), ("22.24.0 미만", "")], UNKNOWN),
         ("22.24.0", [("22.23.4 미만", ""), ("22.24.0 미만", "")], SAFE),
@@ -181,9 +185,145 @@ def test_kisa_long_cell_is_fast() -> None:
     assert time.perf_counter() - start < 1
 
 
-@pytest.mark.parametrize("text", ["40/41", "1.2 beta", "", "1" * 5000])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "40/41",
+        "1.2 beta",
+        "",
+        "1" * 5000,
+        # 계열이나 범위를 버전 하나로 읽으면 크기 비교가 틀린다.
+        "22.x",
+        "22.x.x",
+        "22x",
+        "22.0.0-22.23.9",
+        "3.0-3.5.4",
+        "22.0.0-24.1.0",
+        "8-11",
+        "8.0-11",
+    ],
+)
 def test_parse_exact_rejects_extra_text(text: str) -> None:
     assert parse_exact(text) is None
+
+
+@pytest.mark.parametrize(
+    "text", ["16.0.4-302", "1.1.1x", "8u511-perf", "1.27.0-0", "1.27.0-rc.2"]
+)
+def test_parse_exact_keeps_real_versions(text: str) -> None:
+    assert parse_exact(text) is not None
+
+
+# 공지 72193처럼 계열마다 한 줄씩 적고 해결 버전을 따로 적은 표.
+BRANCHES = [("15.5 이하", "15.5.5-014"), ("16.0", "16.0.4-302"), ("16.5", "16.5.0-780")]
+
+
+@pytest.mark.parametrize(
+    ("rows", "installed", "expected"),
+    [
+        (BRANCHES, "16.5", AFFECTED),
+        (BRANCHES, "16.5.0-700", UNKNOWN),
+        (BRANCHES, "16.5.0-780", SAFE),
+        (BRANCHES, "16.0.1", UNKNOWN),
+        (BRANCHES, "15.5.5-010", UNKNOWN),
+        ([("18.20.0 미만", ""), ("22.24.0", "22.24.5")], "22.24.3", UNKNOWN),
+        ([("18.20.0 미만", ""), ("22.24.0", "22.24.5")], "22.24.5", SAFE),
+        ([("18.20.0 미만", ""), ("24.1.0", "")], "22.5.0", NO_DATA),
+        ([("8.0", "")], "8.0.3", UNKNOWN),
+        ([("8.0", "")], "8.0", AFFECTED),
+        ([("8.0", "")], "8.1", NO_DATA),
+        ([("8.0", "")], "9.0", NO_DATA),
+        # Java SE 공지는 영향받는 버전과 해결 버전을 하나씩만 적는다.
+        (
+            [("17.0.21.0.3", "17.0.21.1"), ("21.0.13.0.3", "21.0.13.1")],
+            "17.0.22",
+            SAFE,
+        ),
+        (
+            [("17.0.21.0.3", "17.0.21.1"), ("21.0.13.0.3", "21.0.13.1")],
+            "17.0.20.1",
+            UNKNOWN,
+        ),
+        (
+            [("17.0.21.0.3", "17.0.21.1"), ("21.0.13.0.3", "21.0.13.1")],
+            "11.0.29",
+            NO_DATA,
+        ),
+    ],
+)
+def test_kisa_single_versions(
+    rows: list[tuple[str, str]], installed: str, expected: Status
+) -> None:
+    assert evaluate(v(installed), kisa(*rows)).status is expected
+
+
+@pytest.mark.parametrize(
+    ("affected", "fixed", "installed", "expected"),
+    [
+        ("22.x.x 이하", "", "22.5.0", AFFECTED),
+        ("22.xx 이하", "", "22.5.0", AFFECTED),
+        ("20.0.0 이상 22.x.x 이하", "", "22.5.0", AFFECTED),
+        ("9.0.x.x", "", "9.0.1.5", AFFECTED),
+        ("9.0.x.x", "9.0.2.0300 이상", "9.0.1.5", AFFECTED),
+        ("9.0.x.x", "9.0.2.0300 이상", "9.0.2.0300", SAFE),
+        ("20.x, 22.x", "22.24.0", "20.5.0", AFFECTED),
+        ("20.x, 22.x", "22.24.0", "22.24.0", SAFE),
+        ("10.x 이하, 9.3 이하", "10.2", "10.0.3", AFFECTED),
+        # 같은 계열에 더 낮은 수정 버전이 함께 있어도 계열 전체가 영향이라는 뜻이다.
+        ("22.3.0 미만, 22.x 이하", "", "22.5.0", AFFECTED),
+    ],
+)
+def test_kisa_wildcard(
+    affected: str, fixed: str, installed: str, expected: Status
+) -> None:
+    assert evaluate(v(installed), kisa((affected, fixed))).status is expected
+
+
+def test_next_branch_is_not_called_a_fix() -> None:
+    outcome = evaluate(v("23.1"), kisa(("22.x 이하", "")))
+    assert outcome.status is SAFE
+    assert "수정됨" not in outcome.reason
+
+
+@pytest.mark.parametrize(
+    ("text", "installed", "expected"),
+    [
+        ("<= 22.x", "22.5.0", AFFECTED),
+        ("<= 22.*", "22.5.0", AFFECTED),
+        (">= 20.0.0, <= 22.x", "22.5.0", AFFECTED),
+        (">= 20.x, < 22.0.0", "20.0.0", AFFECTED),
+        # CVE-2020-5260에는 끝 버전 앞의 기호가 빠져 있다.
+        (">= 2.19.0, 2.19.4", "2.19.4", AFFECTED),
+        (">= 2.19.0, 2.19.4", "2.19.5", SAFE),
+    ],
+)
+def test_cve_text_range(text: str, installed: str, expected: Status) -> None:
+    parsed = cve_ranges({"versions": [{"version": text, "status": "affected"}]})
+    assert parsed.readable
+    assert evaluate(v(installed), parsed.ranges).status is expected
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"version": "0"},
+        {"version": "0", "lessThan": "0"},
+        {"version": "3.5", "lessThan": "3.2"},
+        {"version": "0", "lessThanOrEqual": "22.0.0-22.23.9"},
+        {"version": "<= 22.0.0-22.23.9"},
+        {"version": "= 3.0-3.5.4"},
+        {
+            "version": "0",
+            "lessThan": "9.0",
+            "status": "unaffected",
+            "changes": [{"at": "4.0", "status": "affected"}],
+        },
+    ],
+)
+def test_cve_unclear_entry_is_unreadable(entry: dict[str, object]) -> None:
+    other = {"version": "1.0", "lessThan": "2.0", "status": "affected"}
+    parsed = cve_ranges({"versions": [other, {"status": "affected", **entry}]})
+    assert not parsed.readable
 
 
 def test_cve_listed_version_only_is_unknown_for_others() -> None:
@@ -191,7 +331,7 @@ def test_cve_listed_version_only_is_unknown_for_others() -> None:
     assert parsed.readable
     ranges = parsed.ranges
     assert evaluate(v("17.0.21"), ranges).status is AFFECTED
-    assert evaluate(v("17.0.20.1"), ranges).status is NO_DATA
+    assert evaluate(v("17.0.20.1"), ranges).status is UNKNOWN
 
 
 def test_cve_same_start_and_end_means_everything_below() -> None:
@@ -305,6 +445,16 @@ def test_osv_events(installed: str, expected: Status) -> None:
     assert parsed.readable
     ranges = parsed.ranges
     assert evaluate(v(installed), ranges, complete=True).status is expected
+
+
+def test_osv_repeated_start_keeps_first() -> None:
+    events = [{"introduced": "0"}, {"introduced": "3.12.0"}, {"fixed": "3.12.11"}]
+    ranges = osv_ranges([{"ranges": [{"events": events}]}]).ranges
+    assert evaluate(v("3.10.2"), ranges, complete=True).status is AFFECTED
+
+
+def test_osv_version_list_is_unreadable() -> None:
+    assert not osv_ranges([{**OSV[0], "versions": ["9.9"]}]).readable
 
 
 def test_osv_before_introduced_is_safe_only_when_complete() -> None:

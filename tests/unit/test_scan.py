@@ -219,6 +219,29 @@ def test_osv_start_version_is_checked_with_cve_record(site: Site, store: Store) 
     assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
 
 
+def test_original_with_other_spelling_is_compared(site: Site, store: Store) -> None:
+    # CVE-2024-3566의 원본은 제조사와 제품을 모두 "Node.js"로 적었다.
+    site.osv = osv_zip({CVE: [{"introduced": "0"}, {"fixed": "18.19.0"}]})
+    entry = {"version": "0", "lessThanOrEqual": "22.23.9"}
+    site.cves[CVE] = cve_record(CVE, "Node.js", "Node.js", entry)
+    assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
+
+
+def test_original_with_similar_product_needs_check(site: Site, store: Store) -> None:
+    site.osv = osv_zip({CVE: [{"introduced": "0"}, {"fixed": "18.19.0"}]})
+    site.cves[CVE] = cve_record(CVE, "OpenJS", "Node.js Runtime", {"version": "1.0"})
+    assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
+
+
+@pytest.mark.parametrize("name", ["n/a", "https://github.com/nodejs/node"])
+def test_safe_without_original_is_counted(site: Site, store: Store, name: str) -> None:
+    site.osv = osv_zip({CVE: [{"introduced": "0"}, {"fixed": "18.19.0"}]})
+    site.cves[CVE] = cve_record(CVE, "n/a", name, {"version": "n/a"})
+    result = run(site, store, NODE)
+    assert not result.findings
+    assert result.coverage.unconfirmed == 1
+
+
 def test_cve_server_failure_is_not_safe(site: Site, store: Store) -> None:
     site.osv = osv_zip({CVE: [{"introduced": "22.24.0"}, {"fixed": "22.25.0"}]})
     site.cve_down = True
@@ -328,6 +351,36 @@ def test_cve_of_other_product_in_text_is_ignored(site: Site, store: Store) -> No
     site.notice = f"<p>{CVE}</p>" + table(row)
     site.cves[CVE] = cve_record(CVE, "other", "other", {"version": "1.0"})
     assert not verdicts(run(site, store, NODE), "Node.js")
+
+
+@pytest.mark.parametrize("affected", [[{"vendor": "n/a", "product": "n/a"}], [], None])
+def test_cve_in_text_without_product_needs_check(
+    site: Site, store: Store, affected: Any
+) -> None:
+    row = ("CVE-2020-0001", "Node.js", "10.0.0 미만", "10.0.0")
+    site.notice = f"<p>{CVE}</p>" + table(row)
+    site.cves[CVE] = cve_record(CVE, "", "")
+    site.cves[CVE]["containers"]["cna"]["affected"] = affected
+    assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
+
+
+def test_product_only_in_text_needs_check(site: Site, store: Store) -> None:
+    row = (CVE, "다른 제품", "1.0 미만", "1.0")
+    site.notice = "<p>o Node.js에서 발생하는 취약점</p>" + table(row)
+    assert verdicts(run(site, store, NODE), "Node.js") == {Verdict.CHECK}
+
+
+def test_text_about_compared_product_adds_nothing(site: Site, store: Store) -> None:
+    row = ("CVE-2020-0001", "Node.js", "10.0.0 미만", "10.0.0")
+    site.notice = "<p>o Node.js에서 발생하는 취약점</p>" + table(row)
+    assert not verdicts(run(site, store, NODE), "Node.js")
+
+
+def test_broken_markup_does_not_stop_run(site: Site, store: Store) -> None:
+    site.notice = "<p><![알림] Node.js</p>"
+    result = run(site, store, NODE)
+    assert verdicts(result, "Windows") == set()
+    assert result.coverage.errors
 
 
 def test_notice_safe_but_cve_record_affected_needs_check(

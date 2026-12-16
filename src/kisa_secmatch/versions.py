@@ -8,11 +8,15 @@ from itertools import zip_longest
 _VERSION = re.compile(r"(?<![\w.])v?(\d[0-9a-z]*(?:[._+\-][0-9a-z]+)*)", re.IGNORECASE)
 _TOKEN = re.compile(r"\d+|[a-z]+")
 _PRE_RELEASE = {"alpha", "beta", "rc", "dev", "pre", "preview"}
-
+# "22.x"나 "22x"는 버전 하나가 아니라 계열이다. OpenSSL의 "1.1.1x"는 버전이다.
+_FAMILY = re.compile(r"(?:^v?\d+|[._+\-])x+(?![0-9a-z])", re.IGNORECASE)
+# "1.27.0-0"은 1.27.0의 모든 시험판보다 앞선 버전이다(SemVer).
+_FIRST_PRE = re.compile(r"\d+\.\d+\.\d+-0")
 _MAX_LENGTH = 100
 
 type Token = tuple[int, int, int, str]
 _END: Token = (0, 0, 0, "")
+_LOWEST: Token = (-2, 0, 0, "")
 
 
 @total_ordering
@@ -70,16 +74,28 @@ def parse(text: str) -> Version | None:
 def parse_exact(text: str) -> Version | None:
     """전체가 버전 하나일 때만 읽는다.
 
-    ``143.0.7499.40/41``처럼 다른 내용이 붙은 값을 일부만 읽으면 범위를 잘못
-    해석하므로 ``None``을 돌려준다.
+    ``143.0.7499.40/41``처럼 다른 내용이 붙은 값을 일부만 읽거나, ``22.x``나
+    ``3.0-3.5.4``를 버전 하나로 읽으면 크기를 잘못 비교하므로 ``None``을 돌려준다.
     """
     text = text.strip()
     match = _VERSION.fullmatch(text) if len(text) <= _MAX_LENGTH else None
-    return _build(match.group(1)) if match else None
+    if match is None or _FAMILY.search(text) or _may_be_range(text):
+        return None
+    return _build(match.group(1))
+
+
+def _may_be_range(text: str) -> bool:
+    """붙임표로 적은 범위일 수 있는지 확인한다.
+
+    ``16.0.4-302``는 버전이지만 ``13.1-64.43``은 범위와 모양이 같아 구분하지 못한다.
+    """
+    left, _, right = text.partition("-")
+    return right[:1].isdigit() and ("." in right or left.count(".") < 2)
 
 
 def _build(raw: str) -> Version:
     words = _TOKEN.findall(raw.lower())
+    first_pre = _FIRST_PRE.fullmatch(raw) is not None
     tokens: list[Token] = []
     for index, word in enumerate(words):
         if word.isdigit():
@@ -88,5 +104,17 @@ def _build(raw: str) -> Version:
         before_number = index + 1 < len(words) and words[index + 1].isdigit()
         is_pre = word in _PRE_RELEASE or (word in {"a", "b"} and before_number)
         # 문자는 길이를 먼저 비교한다. OpenSSL은 1.1.1z 다음이 1.1.1za다.
+        if is_pre:
+            _drop_zeros(tokens)
         tokens.append((-1, 0, 0, word) if is_pre else (0, 0, len(word), word))
+    if first_pre:
+        tokens.pop()
+        _drop_zeros(tokens)
+        tokens.append(_LOWEST)
     return Version(raw, tuple(tokens))
+
+
+def _drop_zeros(tokens: list[Token]) -> None:
+    """``1.27rc1``과 ``1.27.0-rc.1``이 같아지도록 시험판 표시 앞의 0을 뺀다."""
+    while len(tokens) > 1 and tokens[-1] == _END:
+        tokens.pop()

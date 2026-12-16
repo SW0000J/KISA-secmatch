@@ -18,7 +18,9 @@ _BOUND = re.compile(
     r"([^\s~,]{1,60})\s{0,3}(?:버전\s{0,3})?(이상|초과|이하|미만|이전)(?:\s?버전)?"
 )
 _OPERATOR = re.compile(r"(>=|<=|>|<|=)\s{0,3}([^\s,]{1,60})")
-_WILDCARD = re.compile(r"v?(\d{1,9}(?:\.\d{1,9}){0,5})\.[x*]", re.IGNORECASE)
+_WILDCARD = re.compile(
+    r"v?(\d{1,9}(?:\.\d{1,9}){0,5})(?:\.(?:x{1,3}|\*)){1,3}", re.IGNORECASE
+)
 _MAX_CELL = 2000
 
 
@@ -31,8 +33,8 @@ class Parsed:
     readable: bool = True
 
     def add(self, item: Range | None) -> None:
-        """범위를 더한다. ``None``이면 읽지 못한 것으로 기록한다."""
-        if item is None:
+        """범위를 더한다. ``None``이거나 잘못된 범위면 읽지 못한 것으로 기록한다."""
+        if item is None or not item.valid:
             self.readable = False
         else:
             self.ranges.append(item)
@@ -95,15 +97,9 @@ def _only_version(text: str, fixed: Version | None) -> Range | None:
     if _WILDCARD.fullmatch(text):
         return _up_to(_start(text), text, fixed)
     version = parse_exact(text)
-    if version is None or _looks_like_range(text):
+    if version is None:
         return None
     return Range(version, version, inclusive=True, exact=True, fixed=fixed)
-
-
-def _looks_like_range(text: str) -> bool:
-    """``22.0.0-22.23.9``처럼 붙임표로 범위를 적은 값인지 확인한다."""
-    left, dash, right = text.partition("-")
-    return bool(dash) and right[:1].isdigit() and left.count(".") == right.count(".")
 
 
 def _start(text: str) -> Version | None:
@@ -120,10 +116,13 @@ def _up_to(low: Version | None, text: str, fixed: Version | None) -> Range | Non
         if high is None:
             return None
         return Range(low=low, high=high, inclusive=True, fixed=fixed)
+    branch = parse_exact(wildcard.group(1))
+    if branch is not None and fixed is not None and fixed.extends(branch):
+        return Range(low=low, high=fixed, fixed=fixed, branch=branch)
     numbers = [int(number) for number in wildcard.group(1).split(".")]
     numbers[-1] += 1
     after = parse_exact(".".join(map(str, numbers)))
-    return Range(low=low, high=after, whole_branch=True)
+    return Range(low=low, high=after, branch=branch)
 
 
 def cve_ranges(affected: Mapping[str, Any]) -> Parsed:
@@ -131,10 +130,12 @@ def cve_ranges(affected: Mapping[str, Any]) -> Parsed:
     parsed = Parsed()
     for entry in affected.get("versions") or []:
         status = entry.get("status", "affected")
+        changes = entry.get("changes") or []
         if status == "unaffected":
+            if any(change.get("status") == "affected" for change in changes):
+                parsed.add(None)
             continue
         item = _cve_entry(entry)
-        changes = entry.get("changes") or []
         # 브랜치별 수정 시점이 따로 있으면 범위 안의 어느 버전이 안전한지 모른다.
         split = any(change.get("at") != entry.get("lessThan") for change in changes)
         if item is not None and (split or status != "affected"):
@@ -175,7 +176,12 @@ def _cve_entry(entry: Mapping[str, Any]) -> Range | None:
 
 def _operator_range(text: str) -> Range | None:
     found = _OPERATOR.findall(text)
-    if re.sub(r"[\s,]", "", _OPERATOR.sub("", text)):
+    rest = _OPERATOR.sub("", text).replace(",", " ").split()
+    if len(rest) == 1 and [operator for operator, _ in found] == [">="]:
+        # ">= 2.19.0, 2.19.4"처럼 끝 버전의 기호가 빠진 자료가 있다. 그 버전까지
+        # 영향받는 것으로 본다.
+        found.append(("<=", rest.pop()))
+    if rest:
         return None
     if len(found) == 1 and found[0][0] == "=":
         return _only_version(found[0][1], None)
@@ -183,20 +189,25 @@ def _operator_range(text: str) -> Range | None:
     highs = [(value, op == "<=") for op, value in found if op in {"<", "<="}]
     if len(lows) > 1 or len(highs) > 1 or len(lows) + len(highs) != len(found):
         return None
-    low = parse_exact(lows[0]) if lows else None
+    low = _start(lows[0]) if lows else None
     if lows and low is None:
         return None
     if not highs:
         return Range(low=low)
     value, inclusive = highs[0]
+    if inclusive or _WILDCARD.fullmatch(value):
+        return _up_to(low, value, None)
     high = parse_exact(value)
-    return None if high is None else Range(low=low, high=high, inclusive=inclusive)
+    return None if high is None else Range(low=low, high=high)
 
 
 def osv_ranges(affected: Iterable[Mapping[str, Any]]) -> Parsed:
     """OSV 자료의 ``affected`` 목록을 해석한다."""
     parsed = Parsed()
     for item in affected:
+        if item.get("versions"):
+            # 지금은 쓰이지 않는 형식이다. 쓰이기 시작하면 놓치지 않고 알린다.
+            parsed.add(None)
         for span in item.get("ranges") or []:
             _osv_events(span.get("events") or [], parsed)
     if not parsed.ranges:
@@ -209,6 +220,9 @@ def _osv_events(events: Sequence[Mapping[str, Any]], parsed: Parsed) -> None:
     opened = False
     for event in events:
         if "introduced" in event:
+            if opened:
+                # 끝이 없이 시작이 또 나오면 먼저 나온 시작이 계속 유효하다.
+                continue
             start = str(event["introduced"])
             low = None if start == "0" else parse_exact(start)
             if low is None and start != "0":

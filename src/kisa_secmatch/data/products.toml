@@ -21,7 +21,7 @@ publisher = 'Node\.js Foundation'
 kisa = 'Node\.js'
 keyword = 'Node\.?js'
 other = 'Node\.js Driver|\(MSAL\) for Node\.js'
-cve = 'nodejs/node'
+cve = 'nodejs/node|Node\.js/Node\.js'
 osv = "node"
 
 [[product]]
@@ -39,7 +39,7 @@ installed = '한컴오피스 2022.*'
 publisher = 'Hancom'
 version_from = "file"
 kisa = '한컴오피스 2022'
-keyword = '한컴\s?오피스|한글과컴퓨터|Hancom Office'
+keyword = '한컴\s?오피스|한글과컴퓨터|Hancom Office|한글\s?20\d\d'
 cve = '.*/Hancom Office 2022'
 cves = ["CVE-2025-29867"]
 
@@ -59,7 +59,7 @@ installed = 'Go Programming Language .*'
 publisher = 'https://go\.dev'
 kisa = '(Go|Golang)'
 keyword = '(?<![\w.-])Go(?![\w-]|\.[a-z])|\bGolang\b'
-cve = 'Go (standard library|toolchain)/.*'
+cve = 'Go (standard library|toolchain)/.*|Golang/Go'
 osv = "golang"
 
 [[product]]

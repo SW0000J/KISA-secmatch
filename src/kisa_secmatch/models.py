@@ -60,8 +60,9 @@ class Notice:
     published: str
     cves: tuple[str, ...]
     rows: tuple["NoticeRow", ...] = ()
-    # 버전 표로 읽지 못한 본문. 제품 이름이 있는지 확인하는 데만 쓴다.
-    unread: str = ""
+    # 아래 둘은 제품 이름이 있는지 확인하는 데만 쓴다.
+    unread: str = ""  # 버전 표로 읽지 못한 본문
+    text: str = ""  # 버전 표가 있는 공지에서 표 밖에 적힌 글
 
 
 @dataclass(frozen=True)
@@ -105,3 +106,5 @@ class Coverage:
     unmapped: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     not_affected: int = 0
+    # "영향 없음" 가운데 CVE 원본에 제품 이름이 없어 다른 자료만으로 판단한 수.
+    unconfirmed: int = 0

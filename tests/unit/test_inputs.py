@@ -90,6 +90,7 @@ DETAIL = """
 <tr><th>취약점</th><th>제품명</th><th>영향받는 버전</th><th>해결 버전</th></tr>
 <tr><td>CVE-2026-0001</td><td>Node.js</td><td>1.0 이상<br>1.5 미만</td><td>1.5</td></tr>
 </table>
+</div>
 """
 
 
@@ -122,7 +123,7 @@ def test_parse_detail_reads_table() -> None:
 
 
 def test_parse_detail_ignores_text_outside_body() -> None:
-    page = DETAIL + "</div><p>이전 글: CVE-2026-9999 Python</p>"
+    page = DETAIL + "<p>이전 글: CVE-2026-9999 Python</p>"
     assert parse_detail(page.encode(), "7").cves == ("CVE-2026-0001",)
 
 
@@ -139,6 +140,31 @@ def test_parse_detail_rejects_table_outside_body() -> None:
     )
     with pytest.raises(FeedError):
         parse_detail(page.encode(), "7")
+
+
+def test_parse_detail_rejects_cut_page() -> None:
+    # 중간에 잘린 응답은 남은 표만으로도 정상처럼 보인다.
+    page = DETAIL[: DETAIL.index("</table>")]
+    with pytest.raises(FeedError):
+        parse_detail(page.encode(), "7")
+
+
+def test_parse_detail_keeps_text_outside_tables() -> None:
+    page = DETAIL.replace(
+        "<p>CVE-2026-0001</p>", "<p>o Python에서 발생하는 https://go.dev/</p>"
+    )
+    assert parse_detail(page.encode(), "7").text.split() == [
+        "o",
+        "Python에서",
+        "발생하는",
+    ]
+
+
+def test_parse_detail_keeps_text_around_nested_table() -> None:
+    page = DETAIL.replace("<table>", "<table><tr><td>Python <table>", 1).replace(
+        "</table>", "</table></td></tr></table>"
+    )
+    assert "Python" in parse_detail(page.encode(), "7").text
 
 
 def test_parse_detail_requires_body() -> None:
@@ -259,6 +285,32 @@ def test_notices_stop_after_period_despite_pinned_post(tmp_path: Path) -> None:
     assert [notice.id for notice in notices] == ["900", "103", "102"]
     assert requested == ["1", "2"]
     assert not warnings
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        # 쪽 번호를 무시하고 항상 같은 쪽을 보내는 경우
+        [("103", "2026-12-13"), ("102", "2026-12-01")],
+        # 기간 안의 글이 하나도 없는 경우
+        [("101", "2026-08-01")],
+    ],
+)
+def test_short_notice_list_is_reported(
+    tmp_path: Path, pages: list[tuple[str, str]]
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        number = request.url.params.get("nttId")
+        page = DETAIL.replace('value="7"', f'value="{number}"')
+        return httpx.Response(200, text=page if number else board_page(*pages))
+
+    store = Store(tmp_path / "feeds.db")
+    warnings: list[str] = []
+    transport = httpx.MockTransport(answer)
+    with Fetcher(store, delay=0, transport=transport) as source:
+        fetch_notices(source, today=date(2026, 12, 16), days=30, warn=warnings.append)
+    store.close()
+    assert len(warnings) == 1
 
 
 def fix(version: str) -> Finding:
