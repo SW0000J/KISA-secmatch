@@ -97,7 +97,7 @@ def compare_build(installed: Build, fixed: Build) -> Verdict:
 
 - 시험은 Linux와 Windows Server에서 모두 통과해야 한다. **[자동]**
 - 시험은 `pytest`로 작성하고, 파일은 `tests/unit/test_<모듈>.py`에 둔다.
-- Linux 수집기는 Ubuntu, Debian, Rocky 컨테이너에서 실행해 확인한다. **[자동]** Docker가 있으면 `KISA_SEC_DOCKER=1`을 설정하고 `uv run pytest tests/integration`으로 직접 실행할 수 있다.
+- Linux 수집기와 Grype 판정은 Ubuntu, Debian, Rocky 컨테이너에서 실행해 확인한다. **[자동]** Docker가 있으면 `KISA_SEC_DOCKER=1`을 설정하고 `uv run pytest tests/integration`으로 직접 실행할 수 있다.
 - 함수 이름은 `test_<대상>_<조건>_<결과>` 형식의 영어로 쓴다.
 - 버그를 고칠 때는 **고치기 전에 실패하는 시험**을 먼저 추가한다.
 - 판정 규칙에는 취약한 버전과 패치한 버전을 각각 1개 이상 넣는다.
@@ -157,6 +157,7 @@ Fixes #12
 - `main`은 항상 실행 가능한 상태로 둔다. 첫 커밋 이후에는 직접 push하지 않는다.
 - 작업은 `main`에서 만든 짧은 브랜치에서 한다. `develop` 브랜치는 두지 않는다.
 - 이름은 `<종류>/<짧은-영어-설명>`으로 쓴다. 예: `feat/knvd-feed`, `fix/branch-compare`
+- 이름만 보고 무엇이 바뀌는지 알 수 있게 PR 제목의 주제와 맞춘다. 예: "점검 대상을 KISA 공지로 한정"은 `feat/limit-scan-to-kisa-notices`. 열린 PR의 브랜치 이름을 바꾸면 PR이 닫히므로 올리기 전에 정한다.
 - 병합한 브랜치는 지운다.
 
 ## 8. PR
@@ -182,6 +183,10 @@ Fixes #12
 | 코드 취약점 | CodeQL이 찾은 문제가 없는가 **[자동]** |
 
 자동 검사는 잘못된 안전 판정을 찾지 못한다. 첫 번째 항목은 반드시 사람이 시험과 함께 확인한다.
+
+### Grype 버전 올리기
+
+`src/kisa_secmatch/grype.py`의 버전과 해시를 함께 바꾼다. 배포 파일의 해시는 Grype의 `checksums.txt`에서, 프로그램의 해시는 그 파일을 확인한 뒤 풀어서 구한다. 자동으로 올리지 않는다.
 
 ## 9. 버전
 

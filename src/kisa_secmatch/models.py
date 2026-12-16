@@ -97,6 +97,8 @@ class Finding:
     exploited: bool = False
     cvss: float | None = None
     fix: str = ""
+    # Linux 패키지면 "deb"나 "rpm". 수정 버전을 이 규칙으로 비교한다.
+    packaging: str = ""
 
 
 @dataclass
@@ -105,6 +107,10 @@ class Coverage:
 
     unmapped: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
     not_affected: int = 0
     # "영향 없음" 가운데 CVE 원본에 제품 이름이 없어 KISA 자료만으로 판단한 수.
     unconfirmed: int = 0
+    # KISA 공지에 없어 자세히 보여 주지 않는 Linux 취약점의 수와 그중 고칠 수 있는 수.
+    other: int = 0
+    other_fixable: int = 0
