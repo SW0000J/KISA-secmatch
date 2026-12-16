@@ -1,6 +1,6 @@
 # 개발 규칙
 
-이 문서는 KISA-secmatch의 Python, 스크립트, 커밋, PR 규칙이다. **[자동]**을 붙인 항목은 ruff, mypy, pre-commit이 검사한다. 나머지는 PR에서 직접 확인한다.
+이 문서는 KISA-secmatch의 Python, 스크립트, 커밋, PR 규칙이다. **[자동]**을 붙인 항목은 ruff, mypy, pre-commit이 검사하고, PR에서는 GitHub Actions가 다시 검사한다. 나머지는 PR에서 직접 확인한다.
 
 ## 1. 이름
 
@@ -84,7 +84,7 @@ def compare_build(installed: Build, fixed: Build) -> Verdict:
 | 항목 | Linux | Windows |
 |---|---|---|
 | 기준 | POSIX `sh`. bash 전용 문법 금지 | Windows PowerShell 5.1 |
-| 검사 | `shellcheck -s sh` | PSScriptAnalyzer |
+| 검사 | `shellcheck -s sh` | PSScriptAnalyzer **[자동]** |
 | 들여쓰기 | 2칸 | 4칸 |
 | 줄바꿈 | LF | CRLF |
 
@@ -95,6 +95,7 @@ def compare_build(installed: Build, fixed: Build) -> Verdict:
 
 ## 5. 시험
 
+- 시험은 Linux와 Windows Server에서 모두 통과해야 한다. **[자동]**
 - 시험은 `pytest`로 작성하고, 파일은 `tests/unit/test_<모듈>.py`에 둔다.
 - 함수 이름은 `test_<대상>_<조건>_<결과>` 형식의 영어로 쓴다.
 - 버그를 고칠 때는 **고치기 전에 실패하는 시험**을 먼저 추가한다.
@@ -159,7 +160,7 @@ Fixes #12
 
 ## 8. PR
 
-1. PR 제목은 커밋 제목과 같은 형식으로 쓴다.
+1. PR 제목은 커밋 제목과 같은 형식으로 쓴다. **[자동]**
 2. PR 하나에는 목적 하나만 담는다. 바뀐 줄이 400줄을 넘으면 나눌 수 있는지 먼저 본다.
 3. 본문에는 바꾼 이유, 바뀐 동작, 확인한 방법을 적는다.
 4. 병합 전에 검사를 모두 통과하고, 바뀐 내용을 처음부터 다시 읽는다.
