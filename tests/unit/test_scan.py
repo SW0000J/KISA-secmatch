@@ -377,10 +377,9 @@ def test_text_about_compared_product_adds_nothing(site: Site, store: Store) -> N
 
 
 def test_broken_markup_does_not_stop_run(site: Site, store: Store) -> None:
+    # Python 버전에 따라 오류가 나기도 하고 주석으로 처리되기도 한다.
     site.notice = "<p><![알림] Node.js</p>"
-    result = run(site, store, NODE)
-    assert verdicts(result, "Windows") == set()
-    assert result.coverage.errors
+    assert len(run(site, store, NODE).compared) == 2
 
 
 def test_notice_safe_but_cve_record_affected_needs_check(

@@ -248,6 +248,16 @@ def test_fetch_replaces_broken_saved_response(tmp_path: Path) -> None:
     store.close()
 
 
+def test_fetch_reports_parser_assertion(tmp_path: Path) -> None:
+    def parse(body: bytes) -> bytes:
+        raise AssertionError("html.parser")
+
+    store = Store(tmp_path / "feeds.db")
+    with fetcher(store, 200, b"good") as source, pytest.raises(FeedError):
+        source.get("https://example.org", max_age=60, parse=parse)
+    store.close()
+
+
 def board_page(*posts: tuple[str, str]) -> str:
     rows = "".join(
         f'<tr><td>1</td><td><a href="?nttId={number}">글</a></td><td>{day}</td></tr>'
