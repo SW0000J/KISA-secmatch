@@ -8,6 +8,7 @@ from pathlib import Path
 
 FORMAT_VERSION = "1"
 _COLUMNS = {"os": 7, "app": 7, "pkg": 11, "kb": 2, "source": 4}
+_REGISTRY = ("registry-machine64", "registry-machine32", "registry-user")
 _TIMEOUT = 180
 
 
@@ -110,6 +111,8 @@ def parse_inventory(text: str) -> Inventory:
         if not line:
             continue
         values = line.split("\t")
+        if "#end" in header or values[0] in header:
+            raise InventoryError("끝난 뒤에 행이 더 있거나 머리글이 두 번 나옵니다.")
         if line.startswith("#"):
             header[values[0]] = values[1:]
         elif len(values) != _COLUMNS.get(values[0], -1):
@@ -127,12 +130,15 @@ def parse_inventory(text: str) -> Inventory:
     if len(systems) != 1 or len(header.get("#host", [])) != 2:
         raise InventoryError("운영체제나 컴퓨터 이름이 없습니다.")
     system = _read_system(systems[0])
-    if not (apps if isinstance(system, WindowsInfo) else packages):
-        raise InventoryError("프로그램 목록이 없습니다.")
+    sources = [row for row in rows if row[0] == "source"]
+    if isinstance(system, WindowsInfo):
+        _check_count(sources, _REGISTRY, len(apps))
+    else:
+        _check_packages(sources, packages)
     warnings = tuple(
         f"{row[1]}에서 {row[3]}건을 읽지 못했습니다."
-        for row in rows
-        if row[0] == "source" and row[3] != "0"
+        for row in sources
+        if row[3] != "0"
     )
     host, collected_at = header["#host"]
     try:
@@ -157,6 +163,29 @@ def _read_system(row: list[str]) -> WindowsInfo | LinuxInfo:
         if not re.fullmatch(r"\d{1,6}\.\d{1,6}", windows.build):
             raise InventoryError("Windows 빌드 번호의 형식이 다릅니다.")
         return windows
-    if row[1] == "linux" and row[2]:
-        return LinuxInfo(*row[2:])
+    if row[1] == "linux":
+        linux = LinuxInfo(*row[2:])
+        if not linux.id or not linux.version:
+            raise InventoryError("Linux 배포판의 이름이나 버전이 없습니다.")
+        return linux
     raise InventoryError("알 수 없는 운영체제입니다.")
+
+
+def _check_count(sources: list[list[str]], names: tuple[str, ...], count: int) -> None:
+    """수집기가 적은 건수와 실제 행의 수를 비교해 빠진 행을 찾는다."""
+    found = [row for row in sources if row[1] in names]
+    if len({row[1] for row in found}) != len(found):
+        raise InventoryError("같은 곳을 두 번 읽은 결과입니다.")
+    if not all(re.fullmatch(r"[0-9]{1,9}", row[2]) for row in found):
+        raise InventoryError("수집한 건수의 형식이 다릅니다.")
+    if count == 0 or sum(int(row[2]) for row in found) != count:
+        raise InventoryError("프로그램 목록이 없거나 일부가 빠졌습니다.")
+
+
+def _check_packages(sources: list[list[str]], packages: tuple[Package, ...]) -> None:
+    kinds = {package.kind for package in packages}
+    if not all(package.name and package.version for package in packages):
+        raise InventoryError("이름이나 버전이 없는 패키지가 있습니다.")
+    if kinds not in ({"deb"}, {"rpm"}):
+        raise InventoryError("패키지 종류가 없거나 섞여 있습니다.")
+    _check_count(sources, ("dpkg",) if kinds == {"deb"} else ("rpm",), len(packages))

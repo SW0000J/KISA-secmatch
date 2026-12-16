@@ -7,7 +7,10 @@ set -eu
 umask 077
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
-export PATH LC_ALL
+HOME=/
+export PATH LC_ALL HOME
+# 실행한 사람의 설정 때문에 다른 패키지 목록을 읽지 않게 한다.
+unset DPKG_ADMINDIR DPKG_ROOT APT_CONFIG RPM_CONFIGDIR XDG_CONFIG_HOME
 
 FORMAT_VERSION=1
 COLLECTOR_VERSION=0.1.0
@@ -21,10 +24,10 @@ work=
 finish() {
   if [ "$code" -ne 0 ]; then
     # 패키지 명령이 남긴 오류를 보여 줘야 원인을 알 수 있다.
-    if [ -n "$work" ] && [ -s "$work/stderr" ]; then cat "$work/stderr" >&2; fi
+    if [ -n "$work" ] && [ -s stderr ]; then cat stderr >&2; fi
     echo 'Collection failed.' >&2
   fi
-  [ -z "$work" ] || rm -rf -- "$work"
+  if [ -n "$work" ]; then cd / && rm -rf -- "$work"; fi
   exit "$code"
 }
 trap finish EXIT
@@ -36,47 +39,46 @@ fail() {
   exit 1
 }
 
-# 모든 행의 열 수를 확인하고, 읽은 건수와 실패한 건수를 source 행으로 남긴다.
-# 열 안의 제어 문자는 지운다. 줄바꿈이 섞인 값은 열 수가 달라져 실패로 센다.
-add_packages() {
-  errors=0
-  if [ -s "$work/stderr" ]; then
-    # 명령이 성공했어도 오류를 남겼으면 일부가 빠졌을 수 있다.
-    cat "$work/stderr" >&2
-    : >"$work/stderr"
-    errors=1
-  fi
-  tr -d '\000-\010\013-\037\177' <"$work/packages" | awk -F '\t' -v OFS='\t' \
-    -v source="$1" -v failed="$errors" '
-    NF != 11 { failed++; next }
-    {
-      for (i = 1; i <= NF; i++) if ($i == "(none)") $i = ""
-      print
-      count++
-    }
-    END {
-      print "source", source, count + 0, failed + 0
-      if (!count) exit 1
-    }' >>"$work/rows" || fail "$EXIT_COLLECT" 'No installed packages were found.'
+# 탭과 줄바꿈이 아닌 제어 문자를 지운다.
+clean() {
+  tr -d '\000-\010\013-\037\177' <"$1" >"$2"
 }
 
-# 설치된 버전을 제공하는 저장소의 이름(Origin)을 찾는다. nginx.org나 PPA에서 받은
-# 패키지는 배포판과 버전 체계가 달라 배포판 자료와 비교하면 안 된다.
+# 설치된 버전을 제공하는 저장소를 찾는다. nginx.org나 PPA에서 받은 패키지와
+# backports는 버전 체계가 달라 배포판 자료와 그대로 비교하면 안 된다.
 find_origins() {
   # 캐시 파일을 만들지 않게 한다.
   set -- -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=
-  apt-cache "$@" policy >"$work/sources" || return 1
-  cut -f 1 "$work/dpkg" | xargs apt-cache "$@" policy >"$work/policy" || return 1
+  apt-cache "$@" policy >sources 2>apt-stderr || return 1
+  # 이름 형식이 맞는 것만 인자로 넘긴다.
+  awk -F '\t' '$2 !~ /^.[nc]/ && $1 ~ /^[a-z0-9][a-z0-9+.:-]*$/ { print $1 }' packages |
+    xargs apt-cache "$@" policy >policy 2>>apt-stderr || return 1
   awk '
     function rest(  text, i) {
       text = $2
       for (i = 3; i <= NF; i++) text = text " " $i
       return text
     }
+    # "v=24.04,o=Ubuntu,a=noble"에서 key의 값을 찾는다. 값에 쉼표가 있을 수 있다.
+    function field(key,  text, start) {
+      text = $0
+      sub(/^ *release /, ",", text)
+      start = index(text, "," key "=")
+      if (!start) return ""
+      text = substr(text, start + 3)
+      if (match(text, /,[a-z]=/)) text = substr(text, 1, RSTART - 1)
+      gsub(/[|\/]/, " ", text)
+      return text
+    }
     BEGIN { overview = ARGV[1] }
-    FILENAME == overview && $1 ~ /^-?[0-9]+$/ { source = rest(); name[source] = "unlabeled"; next }
-    FILENAME == overview && $1 == "release" && match($0, /[ ,]o=[^,]+/) {
-      name[source] = substr($0, RSTART + 3, RLENGTH - 3)
+    FILENAME == overview && $1 ~ /^-?[0-9]+$/ {
+      source = rest()
+      name[source] = "unlabeled//"
+      next
+    }
+    FILENAME == overview && $1 == "release" {
+      origin = field("o")
+      name[source] = (origin == "" ? "unlabeled" : origin) "/" field("a") "/" field("n")
       next
     }
     FILENAME == overview { next }
@@ -88,47 +90,71 @@ find_origins() {
       # 설치 기록 자체(/var/lib/dpkg/status)는 저장소가 아니다.
       if (source ~ /^\// || !(source in name)) next
       if (seen[package, name[source]]++) next
-      if (package in list) list[package] = list[package] "," name[source]
+      if (package in list) list[package] = list[package] "|" name[source]
       else list[package] = name[source]
     }
     END { for (package in list) print package "\t" list[package] }
-  ' "$work/sources" "$work/policy" >"$work/origins" || return 1
+  ' sources policy >origins || return 1
+  [ ! -s apt-stderr ]
+}
+
+# packages의 열: 조회 이름, 상태, 이름, 버전, 아키텍처, 원본, 원본 버전, 모듈, 만든 곳
+# 만든 곳은 자유롭게 적는 값이라 마지막에 둔다. 그 안의 탭은 공백으로 바꾸고,
+# 줄바꿈 때문에 나뉜 줄은 실패로 센다.
+write_rows() {
+  awk -F '\t' -v OFS='\t' -v kind="$1" -v source="$2" -v failed="$3" -v native="$4" '
+    FILENAME == ARGV[1] { origin[$1] = $2; next }
+    # 둘째 글자가 n이나 c면 지운 패키지다. 업데이트를 고정(hold)한 패키지는 남긴다.
+    kind == "deb" && $2 ~ /^.[nc]/ { next }
+    # 저장소의 서명 키이며 프로그램이 아니다.
+    kind == "rpm" && $3 == "gpg-pubkey" { next }
+    NF < 9 || $3 == "" || $4 == "" { failed++; next }
+    {
+      for (i = 10; i <= NF; i++) $9 = $9 " " $i
+      for (i = 1; i <= 9; i++) if ($i == "(none)") $i = ""
+      sub(/ +$/, "", $2)
+      key = $1
+      if (!(key in origin) && ($5 == native || $5 == "all")) key = $3
+      print "pkg", kind, $3, $4, $5, $6, $7, $8, $9, origin[key], $2
+      count++
+    }
+    END {
+      print "source", source, count + 0, failed + 0
+      if (!count) exit 1
+    }' origins packages >>rows || fail "$EXIT_COLLECT" 'No installed packages were found.'
 }
 
 collect_deb() {
   # shellcheck disable=SC2016 # dpkg-query가 해석하는 이름이다.
-  dpkg-query -W -f='${binary:Package}\t${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\t${Maintainer}\n' \
-    >"$work/all" 2>"$work/stderr"
-  # 둘째 글자가 n이나 c면 지운 패키지다. 업데이트를 고정(hold)한 패키지는 남긴다.
-  awk -F '\t' '$2 !~ /^.[nc]/' "$work/all" >"$work/dpkg"
-
-  : >"$work/origins"
+  dpkg-query -W -f='${binary:Package}\t${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\t\t${Maintainer}\n' \
+    >all 2>stderr
+  clean all packages
+  failed=0
+  if [ -s stderr ]; then failed=1; fi
   if find_origins; then missed=0; else missed=1; fi
-  awk -F '\t' -v OFS='\t' '
-    FILENAME == ARGV[1] { origin[$1] = $2; next }
-    {
-      # 값에 탭이 있으면 열 수를 그대로 어긋나게 두어 실패로 세게 한다.
-      extra = ""
-      for (i = 9; i <= NF; i++) extra = extra OFS $i
-      key = ($1 in origin) ? $1 : $3
-      sub(/ +$/, "", $2)
-      print "pkg", "deb", $3, $4, $5, $6, $7, "", $8, origin[key], $2 extra
-    }' "$work/origins" "$work/dpkg" >"$work/packages"
-  add_packages dpkg
-  printf 'source\tapt-origin\t%s\t%s\n' "$(wc -l <"$work/origins" | tr -d ' ')" \
-    "$missed" >>"$work/rows"
+  cat stderr apt-stderr >&2
+  : >stderr
+  write_rows deb dpkg "$failed" "$(dpkg --print-architecture)"
+  printf 'source\tapt-origin\t%s\t%s\n' "$(wc -l <origins | tr -d ' ')" "$missed" >>rows
 }
 
 collect_rpm() {
   # 모듈 정보가 없는 오래된 rpm에서는 이 항목을 요청하면 전체가 실패한다.
-  rpm --querytags >"$work/tags"
+  rpm --querytags >tags
   module=
-  if grep -qx MODULARITYLABEL "$work/tags"; then module='%{MODULARITYLABEL}'; fi
-  rpm -qa --qf "pkg\\trpm\\t%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{ARCH}\\t%{SOURCERPM}\\t\\t$module\\t%{VENDOR}\\t\\t\\n" \
-    >"$work/all" 2>"$work/stderr"
-  # gpg-pubkey는 저장소의 서명 키이며 프로그램이 아니다.
-  awk -F '\t' '$3 != "gpg-pubkey"' "$work/all" >"$work/packages"
-  add_packages rpm
+  if grep -qx MODULARITYLABEL tags; then module='%{MODULARITYLABEL}'; fi
+  rpm -qa --qf "%{NAME}\\t\\t%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{ARCH}\\t%{SOURCERPM}\\t\\t$module\\t%{VENDOR}\\n" \
+    >all 2>stderr
+  # rpm은 목록을 읽다가 멈춰도 종료 코드 0으로 끝난다. 오류 문구로 확인한다.
+  if grep -qi '^error:' stderr; then
+    fail "$EXIT_COLLECT" 'The rpm database could not be read completely.'
+  fi
+  clean all packages
+  failed=0
+  if [ -s stderr ]; then failed=1; fi
+  cat stderr >&2
+  : >stderr
+  write_rows rpm rpm "$failed" ''
 }
 
 if [ "$#" -ne 1 ] || [ -z "$1" ]; then
@@ -136,9 +162,15 @@ if [ "$#" -ne 1 ] || [ -z "$1" ]; then
 fi
 case $1 in
   /*) output=$1 ;;
-  *) output=./$1 ;;
+  *) output=$(pwd)/$1 ;;
 esac
-[ ! -d "$output" ] || fail "$EXIT_CONFIG" 'The output path is a directory.'
+# root로 실행하면 /dev/null 같은 장치 파일도 일반 파일로 바꿀 수 있다.
+case $output in
+  /dev/*) fail "$EXIT_CONFIG" 'The output path must be a regular file.' ;;
+esac
+if [ -e "$output" ] && [ ! -f "$output" ]; then
+  fail "$EXIT_CONFIG" 'The output path must be a regular file.'
+fi
 
 release=/etc/os-release
 [ -r "$release" ] || release=/usr/lib/os-release
@@ -146,22 +178,33 @@ release=/etc/os-release
 
 # 결과와 같은 폴더에서 만들어야 마지막에 한 번에 바꿀 수 있다.
 work=$(mktemp -d "$output.XXXXXX") || fail "$EXIT_CONFIG" 'Cannot write to the output folder.'
+# 안으로 들어가 상대 경로만 쓴다. 결과 폴더의 주인이 임시 폴더를 링크로 바꿔도
+# 다른 파일을 덮어쓰지 않는다.
+cd "$work"
+if [ "$(stat -c %u .)" != "$(id -u)" ] || [ -n "$(ls -A)" ]; then
+  fail "$EXIT_CONFIG" 'The temporary folder was changed by another user.'
+fi
+: >stderr
+: >apt-stderr
+: >origins
 
 # 파일 안의 변수가 이 스크립트의 변수를 바꾸지 않게 따로 실행한다.
 (
   # shellcheck disable=SC1090 # 배포판이 제공하는 파일이다.
   . "$release"
   printf '%s\n' "${ID:-}" "${ID_LIKE:-}" "${VERSION_ID:-}" "${PRETTY_NAME:-}"
-) >"$work/os"
+) >os-values
+clean os-values os-clean
+tr '\t' ' ' <os-clean >os
 {
   read -r id
   read -r like
   read -r version
   read -r pretty
-} <"$work/os"
+} <os
 
 printf 'os\tlinux\t%s\t%s\t%s\t%s\t%s\n' \
-  "$id" "$version" "$(uname -r)" "$(uname -m)" "$pretty" >"$work/rows"
+  "$id" "$version" "$(uname -r)" "$(uname -m)" "$pretty" >rows
 case " $id $like " in
   *' debian '*) collect_deb ;;
   *' rhel '* | *' fedora '*) collect_rpm ;;
@@ -172,9 +215,9 @@ now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 {
   printf '#format\t%s\n#collector\t%s\n' "$FORMAT_VERSION" "$COLLECTOR_VERSION"
   printf '#host\t%s\t%s\n' "$(uname -n)" "$now"
-  cat "$work/rows"
-  printf '#end\t%s\n' "$(wc -l <"$work/rows" | tr -d ' ')"
-} >"$work/result"
+  cat rows
+  printf '#end\t%s\n' "$(wc -l <rows | tr -d ' ')"
+} >result
 # -T가 없으면 그사이 결과 경로가 폴더로 바뀌었을 때 그 안에 저장한다.
-mv -fT -- "$work/result" "$output"
+mv -fT -- result "$output"
 code=0

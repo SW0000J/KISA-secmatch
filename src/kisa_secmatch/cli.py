@@ -59,8 +59,9 @@ def _scan(args: argparse.Namespace) -> int:
         print("설치 목록 수집")
         collect(Path(__file__).resolve().parents[2] / _SCRIPT, source)
     try:
-        text = source.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
+        # 게시자 이름에 잘못된 글자가 하나 있어도 나머지는 비교해야 한다.
+        text = source.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
         raise InventoryError(f"수집 결과를 읽지 못했습니다: {error}") from error
     inventory = parse_inventory(text)
 

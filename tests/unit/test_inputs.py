@@ -50,6 +50,12 @@ def test_example_inventory_is_readable() -> None:
         ("26100.10251", "latest"),
         ("2026-12-16T03:00:02Z", "어제"),
         ("2026-12-16T03:00:02Z", "2026-12-16T03:00:02"),
+        # 개수가 맞지 않으면 일부가 빠진 파일이다.
+        ("source\tregistry-machine64\t1", "source\tregistry-machine64\t2"),
+        ("source\tregistry-machine64\t1", "source\tregistry-machine64\t많음"),
+        ("source\tregistry-machine64\t1\t0\n", "kb\tKB5000002\n"),
+        ("#format\t1", "#format\t1\n#format\t1"),
+        ("#end\t7", "#end\t7\nkb\tKB5000002"),
     ],
 )
 def test_broken_inventory_is_rejected(old: str, new: str) -> None:
@@ -66,8 +72,9 @@ def test_linux_inventory_is_readable() -> None:
     )
     openssl, apache, nginx = inventory.packages
     assert (openssl.name, openssl.source) == ("libssl3t64", "openssl")
+    assert openssl.origin == "Ubuntu/noble-security/noble"
     assert (apache.origin, apache.status) == ("", "hi")
-    assert nginx.origin == "nginx"
+    assert nginx.origin == "nginx/stable/noble"
 
 
 def test_rpm_inventory_keeps_module() -> None:
@@ -84,6 +91,13 @@ def test_rpm_inventory_keeps_module() -> None:
         ("os\tlinux\tubuntu", "os\tlinux\t"),
         ("pkg\tdeb\tnginx\t", "pkg\tdeb\t"),
         ("pkg\tdeb", "app\tdeb"),
+        ("pkg\tdeb\tnginx", "pkg\trpm\tnginx"),
+        ("pkg\tdeb\tnginx", "pkg\tdeb\t"),
+        ("pkg\tdeb\tnginx\t1.27.3-1~noble", "pkg\tdeb\tnginx\t"),
+        ("ubuntu\t24.04", "ubuntu\t"),
+        ("source\tdpkg\t3", "source\tdpkg\t4"),
+        ("source\tdpkg", "source\tother"),
+        ("source\tapt-origin\t2", "source\tdpkg\t3"),
     ],
 )
 def test_broken_linux_inventory_is_rejected(old: str, new: str) -> None:
@@ -101,7 +115,7 @@ def test_inventory_without_apps_is_rejected() -> None:
 
 
 def test_failed_source_is_reported() -> None:
-    text = EXAMPLE.replace("source\thotfix\t1\t0", "source\thotfix\t0\t1")
+    text = EXAMPLE.replace("source\thotfix\t1\t0", "source\thotfix\t1\t1")
     assert parse_inventory(text).warnings
 
 
