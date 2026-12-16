@@ -1,0 +1,205 @@
+"""제품 연결, 자료 합치기, Windows 판정 시험."""
+
+from typing import Any
+
+import pytest
+
+from kisa_secmatch.inventory import App, WindowsInfo
+from kisa_secmatch.judge.apps import combine, cve_evidence, kisa_evidence
+from kisa_secmatch.judge.windows import judge_windows, msrc_product_name
+from kisa_secmatch.models import (
+    Evidence,
+    Notice,
+    NoticeRow,
+    Outcome,
+    Status,
+    Verdict,
+)
+from kisa_secmatch.products import Product, load_products
+from kisa_secmatch.versions import Version, parse
+
+
+def v(text: str) -> Version:
+    version = parse(text)
+    assert version is not None
+    return version
+
+
+def product(name: str) -> Product:
+    return next(item for item in load_products() if item.name == name)
+
+
+def evidence(*statuses: Status) -> list[Evidence]:
+    return [Evidence("자료", "", "", Outcome(status, "이유")) for status in statuses]
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        ([Status.AFFECTED], Verdict.AFFECTED),
+        ([Status.AFFECTED, Status.UNKNOWN], Verdict.AFFECTED),
+        ([Status.AFFECTED, Status.NOT_AFFECTED], Verdict.CHECK),
+        ([Status.NOT_AFFECTED, Status.NOT_AFFECTED], Verdict.NOT_AFFECTED),
+        ([Status.UNKNOWN], Verdict.CHECK),
+        ([], Verdict.CHECK),
+    ],
+)
+def test_combine(statuses: list[Status], expected: Verdict) -> None:
+    assert combine(evidence(*statuses))[0] is expected
+
+
+@pytest.mark.parametrize(
+    ("name", "publisher", "version", "file_version", "expected"),
+    [
+        ("Node.js", "Node.js Foundation", "22.23.5", "", ("Node.js", "22.23.5")),
+        (
+            "Python 3.12.10 (64-bit)",
+            "Python Software Foundation",
+            "3.12.10150.0",
+            "",
+            ("Python", "3.12.10"),
+        ),
+        (
+            "한컴오피스 2022 한글",
+            "Hancom",
+            "12.0.0.1",
+            "12.0.0.4204",
+            ("한컴오피스 2022", "12.0.0.4204"),
+        ),
+        ("Git", "The Git Development Community", "2.56.1", "", ("Git", "2.56.1")),
+    ],
+)
+def test_product_version(
+    name: str,
+    publisher: str,
+    version: str,
+    file_version: str,
+    expected: tuple[str, str],
+) -> None:
+    app = App(name, version, publisher, "machine64", file_version)
+    found = [
+        (p.name, p.version_text(app)) for p in load_products() if p.matches_app(app)
+    ]
+    assert found == [expected]
+
+
+@pytest.mark.parametrize(
+    "name", ["Node.js Tools", "Python 3.12.10 Test Suite (64-bit)", "GitHub CLI"]
+)
+def test_similar_name_is_not_matched(name: str) -> None:
+    app = App(name, "1.0", "Python Software Foundation", "machine64", "")
+    assert not [p for p in load_products() if p.matches_app(app)]
+
+
+def notice(*rows: NoticeRow) -> Notice:
+    cves = tuple(cve for row in rows for cve in row.cves)
+    return Notice("1", "시험 공지", "https://example.org", "2026-01-01", cves, rows)
+
+
+def test_kisa_other_product_is_ignored() -> None:
+    row = NoticeRow(("CVE-2026-0001",), "GraalVM for JDK", "17.0.21 이하", "")
+    java = product("Java SE (Oracle JDK)")
+    assert kisa_evidence(java, v("17.0.20"), "CVE-2026-0001", notice(row)) is None
+
+
+def test_kisa_unreadable_row_prevents_safe() -> None:
+    rows = [
+        NoticeRow(("CVE-2026-0001",), "Node.js", "22.24.0 미만", "22.24.0"),
+        NoticeRow(("CVE-2026-0001",), "Node.js", "일부 버전", ""),
+    ]
+    found = kisa_evidence(
+        product("Node.js"), v("22.24.0"), "CVE-2026-0001", notice(*rows)
+    )
+    assert found is not None
+    assert found.outcome.status is Status.UNKNOWN
+
+
+def test_cve_default_affected_prevents_safe() -> None:
+    item = {
+        "vendor": "nodejs",
+        "product": "node",
+        "defaultStatus": "affected",
+        "versions": [{"version": "0", "lessThan": "22.24.0", "status": "affected"}],
+    }
+    record = {"cna": {"affected": [item]}}
+    found = cve_evidence(product("Node.js"), v("22.24.0"), "CVE-2026-0001", record)
+    assert found is not None
+    assert found.outcome.status is Status.UNKNOWN
+
+
+def windows(build: str, kind: str = "Client", name: str = "Windows 10 Pro") -> Any:
+    return WindowsInfo("24H2", build, kind, "AMD64", name)
+
+
+def msrc(*fixes: tuple[str, str, str]) -> dict[str, Any]:
+    return {
+        "ProductTree": {
+            "FullProductName": [
+                {
+                    "ProductID": "1",
+                    "Value": "Windows 11 Version 24H2 for x64-based Systems",
+                }
+            ]
+        },
+        "Vulnerability": [
+            {
+                "CVE": "CVE-2026-0001",
+                "Remediations": [
+                    {
+                        "SubType": kind,
+                        "FixedBuild": build,
+                        "Description": {"Value": kb},
+                        "ProductID": ["1"],
+                    }
+                    for kind, build, kb in fixes
+                ],
+            }
+        ],
+    }
+
+
+DOCUMENT = msrc(
+    ("Security Update", "10.0.26100.10251", "5000001"),
+    ("Security Hotpatch Update", "10.0.26100.10187", "5000002"),
+)
+
+
+@pytest.mark.parametrize(
+    ("build", "updates", "expected"),
+    [
+        ("26100.10251", set(), Status.NOT_AFFECTED),
+        ("26100.10100", set(), Status.AFFECTED),
+        # 일반 업데이트만 설치한 PC도 핫패치 기준은 넘을 수 있다.
+        ("26100.10248", set(), Status.UNKNOWN),
+        ("26100.10187", {"KB5000002"}, Status.NOT_AFFECTED),
+        ("22621.9999", set(), Status.UNKNOWN),
+    ],
+)
+def test_windows_build(build: str, updates: set[str], expected: Status) -> None:
+    results = judge_windows(windows(build), frozenset(updates), DOCUMENT)
+    assert results is not None
+    assert results[0].outcome.status is expected
+
+
+def test_windows_not_in_document_is_none() -> None:
+    info = WindowsInfo("22H2", "22621.1", "Client", "AMD64", "Windows 10 Pro")
+    assert judge_windows(info, frozenset(), DOCUMENT) is None
+
+
+@pytest.mark.parametrize(
+    ("info", "expected"),
+    [
+        (windows("26100.1"), "Windows 11 Version 24H2 for x64-based Systems"),
+        (
+            windows("26100.1", "Server", "Windows Server 2025 Standard"),
+            "Windows Server 2025",
+        ),
+        (
+            windows("20348.1", "Server Core", "Windows Server 2022 Datacenter"),
+            "Windows Server 2022 (Server Core installation)",
+        ),
+        (windows("19045.1"), None),
+    ],
+)
+def test_msrc_product_name(info: WindowsInfo, expected: str | None) -> None:
+    assert msrc_product_name(info) == expected

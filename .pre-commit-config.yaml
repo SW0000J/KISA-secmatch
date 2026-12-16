@@ -11,6 +11,8 @@ repos:
       - id: end-of-file-fixer
       - id: trailing-whitespace
         args: [--markdown-linebreak-ext=md]
+        # 수집 결과의 빈 마지막 열은 탭으로 끝난다.
+        exclude: \.tsv$
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.7
     hooks:

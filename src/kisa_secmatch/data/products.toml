@@ -1,0 +1,66 @@
+# 제품 이름 대응표
+#
+# 정확히 확인한 제품만 넣는다. 잘못 연결하면 다른 제품의 기준으로 판정한다.
+# 새 항목에는 취약한 버전과 패치한 버전의 시험을 함께 추가한다.
+#
+# installed     Windows 설치 이름 (정규식, 전체 일치)
+# publisher     게시자 이름 (정규식, 전체 일치)
+# version_from  버전을 읽을 곳: version(기본), name(설치 이름), file(실행 파일)
+# kisa          KISA 공지 표의 제품 이름 (정규식, 전체 일치)
+# cve           CVE 원본의 "제조사/제품" (정규식, 전체 일치)
+# osv           OSV Bitnami 자료의 패키지 이름
+
+[[product]]
+name = "Node.js"
+installed = 'Node\.js'
+publisher = 'Node\.js Foundation'
+kisa = 'Node\.js'
+cve = 'nodejs/node'
+osv = "node"
+
+[[product]]
+name = "Java SE (Oracle JDK)"
+installed = 'Java\(TM\) SE Development Kit .*'
+publisher = 'Oracle Corporation'
+kisa = '(Oracle )?Java SE'
+cve = 'Oracle Corporation/(Oracle )?Java SE'
+
+[[product]]
+name = "한컴오피스 2022"
+installed = '한컴오피스 2022.*'
+publisher = 'Hancom'
+version_from = "file"
+kisa = '한컴오피스 2022'
+cve = '.*/Hancom Office 2022'
+
+[[product]]
+name = "Python"
+installed = 'Python \d+\.\d+\.\d+ \((64|32)-bit\)'
+publisher = 'Python Software Foundation'
+version_from = "name"
+kisa = '(C?Python)'
+cve = 'Python Software Foundation/CPython'
+osv = "python"
+
+[[product]]
+name = "Go"
+installed = 'Go Programming Language .*'
+publisher = 'https://go\.dev'
+kisa = '(Go|Golang)'
+cve = 'Go (standard library|toolchain)/.*'
+osv = "golang"
+
+[[product]]
+name = "Git"
+installed = 'Git'
+publisher = 'The Git Development Community'
+kisa = 'Git'
+cve = 'git/git'
+osv = "git"
+
+[[product]]
+name = "Google Chrome"
+installed = 'Google Chrome'
+publisher = 'Google LLC'
+kisa = '(Google )?Chrome'
+cve = 'Google/Chrome'

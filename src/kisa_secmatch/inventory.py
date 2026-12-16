@@ -1,0 +1,108 @@
+"""수집 결과 파일을 만들고 읽는다. 형식은 shared/INVENTORY-FORMAT.md에 있다."""
+
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+FORMAT_VERSION = "1"
+_COLUMNS = {"os": 7, "app": 7, "kb": 2, "source": 4}
+_TIMEOUT = 180
+
+
+class InventoryError(Exception):
+    """수집에 실패했거나 결과를 믿을 수 없다."""
+
+
+@dataclass(frozen=True)
+class App:
+    """설치된 프로그램."""
+
+    name: str
+    version: str
+    publisher: str
+    scope: str
+    file_version: str
+
+
+@dataclass(frozen=True)
+class WindowsInfo:
+    """Windows 판정에 쓰는 값."""
+
+    display_version: str
+    build: str
+    installation_type: str
+    architecture: str
+    product_name: str
+
+
+@dataclass(frozen=True)
+class Inventory:
+    """컴퓨터 한 대의 수집 결과."""
+
+    host: str
+    collected_at: str
+    windows: WindowsInfo
+    apps: tuple[App, ...]
+    updates: frozenset[str]
+    warnings: tuple[str, ...]
+
+
+def collect(script: Path, out_file: Path) -> None:
+    """Windows 수집 스크립트를 실행한다."""
+    if not script.is_file():
+        raise InventoryError(f"수집 스크립트가 없습니다: {script}")
+    root = Path(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+    command = [str(root), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
+    command += ["-File", str(script), "-OutFile", str(out_file)]
+    try:
+        result = subprocess.run(  # noqa: S603 - 고정된 실행 파일과 내부 경로만 사용
+            command, capture_output=True, timeout=_TIMEOUT, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise InventoryError(f"수집 스크립트를 실행하지 못했습니다: {error}") from error
+    if result.returncode != 0:
+        message = result.stderr.decode("ascii", "replace").strip()
+        raise InventoryError(f"수집 실패 (코드 {result.returncode}): {message}")
+
+
+def parse_inventory(text: str) -> Inventory:
+    """수집 결과를 검사하고 읽는다.
+
+    Raises:
+        InventoryError: 형식이 다르거나, 중간에 잘렸거나, 프로그램이 하나도 없을 때.
+    """
+    header: dict[str, list[str]] = {}
+    rows: list[list[str]] = []
+    for line in text.split("\n"):
+        if not line:
+            continue
+        values = line.split("\t")
+        if line.startswith("#"):
+            header[values[0]] = values[1:]
+        elif len(values) != _COLUMNS.get(values[0], -1):
+            raise InventoryError(f"알 수 없는 행입니다: {values[0][:20]!r}")
+        else:
+            rows.append(values)
+
+    if header.get("#format") != [FORMAT_VERSION]:
+        raise InventoryError("지원하지 않는 형식 버전입니다.")
+    if header.get("#end") != [str(len(rows))]:
+        raise InventoryError("행 수가 맞지 않습니다. 파일이 중간에 잘렸을 수 있습니다.")
+    systems = [row for row in rows if row[0] == "os"]
+    apps = tuple(App(*row[2:]) for row in rows if row[0] == "app")
+    if len(systems) != 1 or not apps or len(header.get("#host", [])) != 2:
+        raise InventoryError("운영체제나 프로그램 목록이 없습니다.")
+    warnings = tuple(
+        f"{row[1]}에서 {row[3]}건을 읽지 못했습니다."
+        for row in rows
+        if row[0] == "source" and row[3] != "0"
+    )
+    host, collected_at = header["#host"]
+    return Inventory(
+        host=host,
+        collected_at=collected_at,
+        windows=WindowsInfo(*systems[0][2:]),
+        apps=apps,
+        updates=frozenset(row[1] for row in rows if row[0] == "kb"),
+        warnings=warnings,
+    )

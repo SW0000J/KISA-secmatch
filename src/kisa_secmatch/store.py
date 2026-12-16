@@ -1,0 +1,44 @@
+"""받은 자료를 SQLite에 보관해 같은 자료를 반복해서 요청하지 않는다."""
+
+import sqlite3
+import time
+from pathlib import Path
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS responses (
+    url TEXT PRIMARY KEY,
+    body BLOB NOT NULL,
+    fetched_at REAL NOT NULL
+) STRICT
+"""
+
+
+class Store:
+    """외부 자료 보관소."""
+
+    def __init__(self, path: Path) -> None:
+        """DB 파일을 열고 테이블을 준비한다."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(path, timeout=30)
+        self._db.execute(_SCHEMA)
+
+    def get(self, url: str, max_age: float | None = None) -> bytes | None:
+        """보관한 응답을 돌려준다. ``max_age``초보다 오래됐으면 ``None``이다."""
+        row = self._db.execute(
+            "SELECT body, fetched_at FROM responses WHERE url = ?", (url,)
+        ).fetchone()
+        if row is None or (max_age is not None and time.time() - row[1] > max_age):
+            return None
+        return bytes(row[0])
+
+    def put(self, url: str, body: bytes) -> None:
+        """응답을 보관한다."""
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO responses VALUES (?, ?, ?)",
+                (url, body, time.time()),
+            )
+
+    def close(self) -> None:
+        """DB를 닫는다."""
+        self._db.close()

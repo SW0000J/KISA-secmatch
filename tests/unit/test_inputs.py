@@ -1,0 +1,218 @@
+"""수집 결과, 공지 해석, 결과 화면, 요청 처리 시험."""
+
+import sys
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+
+from kisa_secmatch.feeds.http import FeedError, Fetcher
+from kisa_secmatch.feeds.kisa import (
+    fetch_notices,
+    parse_detail,
+    parse_knvd,
+    parse_list,
+)
+from kisa_secmatch.inventory import (
+    InventoryError,
+    WindowsInfo,
+    collect,
+    parse_inventory,
+)
+from kisa_secmatch.models import Coverage, Evidence, Finding, Outcome, Status, Verdict
+from kisa_secmatch.report import Step, render, update_steps
+from kisa_secmatch.scan import Result
+from kisa_secmatch.store import Store
+
+ROOT = Path(__file__).resolve().parents[2]
+EXAMPLE = (ROOT / "shared/examples/windows.tsv").read_text(encoding="utf-8")
+
+
+def test_example_inventory_is_readable() -> None:
+    inventory = parse_inventory(EXAMPLE)
+    assert inventory.host == "EXAMPLE-PC"
+    assert inventory.windows == WindowsInfo(
+        "24H2", "26100.10251", "Client", "AMD64", "Windows 10 Pro"
+    )
+    assert [app.name for app in inventory.apps] == ["Node.js", "한컴오피스 2022 한글"]
+    assert inventory.updates == {"KB5000001"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("#end\t7", "#end\t8"),
+        ("#format\t1", "#format\t9"),
+        ("app\twin\tNode.js\t", "app\twin\t"),
+        ("kb\tKB5000001", "unknown\tvalue"),
+    ],
+)
+def test_broken_inventory_is_rejected(old: str, new: str) -> None:
+    assert old in EXAMPLE
+    with pytest.raises(InventoryError):
+        parse_inventory(EXAMPLE.replace(old, new))
+
+
+def test_inventory_without_apps_is_rejected() -> None:
+    lines = [line for line in EXAMPLE.splitlines() if not line.startswith("app")]
+    text = "\n".join(lines).replace("#end\t7", "#end\t5")
+    with pytest.raises(InventoryError):
+        parse_inventory(text)
+
+
+def test_failed_source_is_reported() -> None:
+    text = EXAMPLE.replace("source\thotfix\t1\t0", "source\thotfix\t0\t1")
+    assert parse_inventory(text).warnings
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows에서만 실행")
+def test_collector_script_result_is_readable(tmp_path: Path) -> None:
+    output = tmp_path / "결과.tsv"
+    collect(ROOT / "collector/windows/kisa-sec-collect.ps1", output)
+    inventory = parse_inventory(output.read_text(encoding="utf-8"))
+    assert inventory.apps
+    assert not output.with_name("결과.tsv.tmp").exists()
+
+
+LIST = """
+<table><tr><th>번호</th><th>제목</th><th>작성일</th></tr>
+<tr><td>10</td><td><a href="/view.do?nttId=73001&x=1">예시 제품 보안 업데이트 권고</a></td>
+<td>2026-12-10</td></tr></table>
+"""
+DETAIL = """
+<p>CVE-2026-0001</p>
+<table>
+<tr><th>취약점</th><th>제품명</th><th>영향받는 버전</th><th>해결 버전</th></tr>
+<tr><td>CVE-2026-0001</td><td>Node.js</td><td>1.0 이상<br>1.5 미만</td><td>1.5</td></tr>
+</table>
+"""
+
+
+def test_parse_list_reads_number_title_day() -> None:
+    expected = [("73001", "예시 제품 보안 업데이트 권고", "2026-12-10")]
+    assert parse_list(LIST) == expected
+
+
+def test_parse_detail_reads_table() -> None:
+    cves, rows = parse_detail(DETAIL)
+    assert cves == ("CVE-2026-0001",)
+    assert rows[0].product == "Node.js"
+    assert rows[0].affected.split() == ["1.0", "이상", "1.5", "미만"]
+
+
+def test_parse_detail_rejects_changed_table() -> None:
+    with pytest.raises(FeedError):
+        parse_detail(DETAIL.replace("<td>1.5</td>", ""))
+
+
+def test_parse_knvd_rejects_dtd() -> None:
+    with pytest.raises(FeedError):
+        parse_knvd(b'<!DOCTYPE rss [<!ENTITY a "b">]><rss></rss>')
+
+
+def result(url: str, text: str) -> Result:
+    outcome = Outcome(Status.AFFECTED, text)
+    finding = Finding(
+        "Node.js",
+        "1.0",
+        "CVE-2026-0001",
+        Verdict.AFFECTED,
+        text,
+        (Evidence("KISA", text, url, outcome),),
+    )
+    coverage = Coverage(errors=[text], unmapped=[text])
+    return Result(parse_inventory(EXAMPLE), [finding], coverage, [], 1)
+
+
+def test_report_escapes_external_text() -> None:
+    page = render(
+        result("javascript:alert(1)", "<script>x</script>"), datetime.now(UTC)
+    )
+    assert "<script>" not in page
+    assert "javascript:" not in page
+
+
+def fetcher(store: Store, status: int, body: bytes) -> Fetcher:
+    found = Fetcher(store, delay=0)
+    transport = httpx.MockTransport(lambda _: httpx.Response(status, content=body))
+    found._client = httpx.Client(transport=transport)
+    return found
+
+
+@pytest.mark.parametrize(("status", "body"), [(500, b"good"), (200, b"bad")])
+def test_fetch_rejects_wrong_response(tmp_path: Path, status: int, body: bytes) -> None:
+    store = Store(tmp_path / "feeds.db")
+    with (
+        fetcher(store, status, body) as source,
+        pytest.raises(FeedError),
+    ):
+        source.get("https://example.org", max_age=60, check=lambda b: b == b"good")
+    assert store.get("https://example.org") is None
+    store.close()
+
+
+def test_fetch_uses_saved_response(tmp_path: Path) -> None:
+    store = Store(tmp_path / "feeds.db")
+    with fetcher(store, 200, b"good") as source:
+        source.get("https://example.org", max_age=60, check=lambda _: True)
+    with fetcher(store, 500, b"") as source:
+        saved = source.get("https://example.org", max_age=60, check=lambda _: True)
+    assert saved == b"good"
+    store.close()
+
+
+def board_page(*posts: tuple[str, str]) -> str:
+    rows = "".join(
+        f'<tr><td>1</td><td><a href="?nttId={number}">글</a></td><td>{day}</td></tr>'
+        for number, day in posts
+    )
+    return f"<table>{rows}</table></html>"
+
+
+def test_notices_stop_after_period_despite_pinned_post(tmp_path: Path) -> None:
+    pinned = ("900", "2026-12-14")
+    pages = {
+        "1": board_page(pinned, ("103", "2026-12-13"), ("102", "2026-12-01")),
+        "2": board_page(pinned, ("101", "2026-08-01")),
+    }
+    requested: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        page = request.url.params.get("pageIndex")
+        if page is None:
+            return httpx.Response(200, text=DETAIL + "</html>")
+        requested.append(page)
+        return httpx.Response(200, text=pages[page])
+
+    store = Store(tmp_path / "feeds.db")
+    source = Fetcher(store, delay=0)
+    source._client = httpx.Client(transport=httpx.MockTransport(answer))
+    warnings: list[str] = []
+    with source:
+        notices = fetch_notices(
+            source, today=date(2026, 12, 16), days=30, warn=warnings.append
+        )
+    store.close()
+    assert [notice.id for notice in notices] == ["900", "103", "102"]
+    assert requested == ["1", "2"]
+    assert not warnings
+
+
+def fix(version: str) -> Finding:
+    return Finding("Python", "3.12.10", "CVE", Verdict.AFFECTED, "", (), fix=version)
+
+
+def test_update_steps_separates_other_branch() -> None:
+    found = update_steps("3.12.10", [fix("3.12.11"), fix("3.12.16"), fix("3.16.0")])
+    assert found == [Step("같은 계열", "3.12.16", 2), Step("전체 해결", "3.16.0", 3)]
+
+
+def test_update_steps_single_branch_has_one_step() -> None:
+    assert update_steps("22.23.5", [fix("22.24.0")]) == [
+        Step("전체 해결", "22.24.0", 1)
+    ]
+
+
+def test_update_steps_without_fix_is_empty() -> None:
+    assert update_steps("17.0.20.1", [fix("")]) == []
