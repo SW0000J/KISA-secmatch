@@ -39,7 +39,7 @@ function Get-ProductFileVersion([string]$Publisher, [string]$Location) {
     return ''
 }
 
-function Add-Apps([string]$Hive, [string]$View, [string]$Scope) {
+function Add-AppRow([string]$Hive, [string]$View, [string]$Scope) {
     $count = 0
     $failed = 0
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($Hive, $View)
@@ -71,9 +71,9 @@ try {
     Add-Row @('os', 'windows', $os.DisplayVersion, "$($os.CurrentBuild).$($os.UBR)", $os.InstallationType, $env:PROCESSOR_ARCHITECTURE, $os.ProductName)
 
     $total = 0
-    $total += Add-Apps 'LocalMachine' 'Registry64' 'machine64'
-    $total += Add-Apps 'LocalMachine' 'Registry32' 'machine32'
-    $total += Add-Apps 'CurrentUser' 'Default' 'user'
+    $total += Add-AppRow 'LocalMachine' 'Registry64' 'machine64'
+    $total += Add-AppRow 'LocalMachine' 'Registry32' 'machine32'
+    $total += Add-AppRow 'CurrentUser' 'Default' 'user'
     if ($total -eq 0) { throw 'No installed programs were found.' }
 
     try {
