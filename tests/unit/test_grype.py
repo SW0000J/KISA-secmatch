@@ -130,7 +130,8 @@ def test_user_settings_are_not_passed(
         assert not {"GRYPE_ONLY_FIXED", "XDG_CONFIG_HOME", "PATH"} & set(options["env"])
         assert options["env"]["HOME"] == options["cwd"]
         assert options["env"]["GRYPE_CHECK_FOR_APP_UPDATE"] == "false"
-        assert "http://proxy.example:3128" in options["env"].values()
+        upper = {name.upper(): text for name, text in options["env"].items()}
+        assert upper["HTTPS_PROXY"] == "http://proxy.example:3128"
     assert [command[1] for command, _ in runs.calls][0] == "db"
 
 

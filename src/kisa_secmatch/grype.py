@@ -37,7 +37,11 @@ class GrypeError(Exception):
 
 @dataclass(frozen=True)
 class Build:
-    """운영체제별 배포 파일. 값은 Grype가 공개한 checksums.txt에서 옮겼다."""
+    """운영체제별 배포 파일.
+
+    ``archive_sha256``은 Grype가 공개한 checksums.txt의 값이고, ``program_sha256``은
+    그 파일을 확인한 뒤 꺼낸 프로그램의 값이다.
+    """
 
     archive: str
     archive_sha256: str
@@ -56,7 +60,7 @@ _BUILDS = {
         archive=f"grype_{VERSION}_linux_amd64.tar.gz",
         archive_sha256="f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538",
         program="grype",
-        program_sha256="",
+        program_sha256="322a7839c1c9f6c1b6ac0aa6b61a7d94139b7f24780b82a05b63caab56d4286b",
     ),
 }
 
