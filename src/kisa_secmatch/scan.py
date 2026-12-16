@@ -9,7 +9,7 @@ from kisa_secmatch.feeds.http import FeedError, Fetcher, NotFoundError
 from kisa_secmatch.feeds.kisa import fetch_knvd, fetch_notices
 from kisa_secmatch.feeds.msrc import fetch_months
 from kisa_secmatch.feeds.vulns import OsvData, fetch_bitnami, fetch_cve, fetch_kev
-from kisa_secmatch.inventory import Inventory
+from kisa_secmatch.inventory import Inventory, InventoryError, WindowsInfo
 from kisa_secmatch.judge.apps import (
     best_fix,
     combine,
@@ -69,7 +69,15 @@ class Scanner:
         self._failures = 0
 
     def run(self, inventory: Inventory, *, today: date, days: int) -> Result:
-        """설치 목록을 최근 자료와 비교한다."""
+        """설치 목록을 최근 자료와 비교한다.
+
+        Raises:
+            InventoryError: 아직 판정할 수 없는 운영체제일 때.
+        """
+        system = inventory.system
+        if not isinstance(system, WindowsInfo):
+            # 비교하지 않은 패키지가 문제없는 것처럼 보이지 않게 여기서 멈춘다.
+            raise InventoryError("Linux 수집 결과의 판정은 아직 지원하지 않습니다.")
         warn = self._coverage.errors.append
         self._coverage.errors.extend(inventory.warnings)
         installed, self._coverage.unmapped = match_apps(inventory, load_products())
@@ -94,8 +102,8 @@ class Scanner:
             self._progress(f"판정: {name}")
             groups.append((name, self._judge_app(item, notices, domestic, osv)))
         self._progress("판정: Windows (자료가 커서 시간이 걸림)")
-        windows = self._judge_windows(inventory, notices)
-        groups.append((f"Windows {inventory.windows.build}", windows))
+        windows = self._judge_windows(system, inventory.updates, notices)
+        groups.append((f"Windows {system.build}", windows))
 
         findings = [finding for _, members in groups for finding in members]
         shown = [f for f in findings if f.verdict is not Verdict.NOT_AFFECTED]
@@ -282,9 +290,8 @@ class Scanner:
         )
 
     def _judge_windows(
-        self, inventory: Inventory, notices: Iterable[Notice]
+        self, info: WindowsInfo, updates: frozenset[str], notices: Iterable[Notice]
     ) -> list[Finding]:
-        info = inventory.windows
         name = msrc_product_name(info) or info.product_name
 
         def check(reason: str) -> list[Finding]:
@@ -305,7 +312,7 @@ class Scanner:
         findings: dict[str, Finding] = {}
         known = missing = False
         for document in documents:
-            results = judge_windows(info, inventory.updates, document)
+            results = judge_windows(info, updates, document)
             known = known or results is not None
             missing = missing or results is None
             for result in results or []:

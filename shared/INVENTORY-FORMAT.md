@@ -11,10 +11,33 @@
 | `#format` | 형식 버전 |
 | `#collector` | 수집기 버전 |
 | `#host` | 컴퓨터 이름, 수집 시각(UTC) |
-| `os` | `windows`, 표시 버전(26H2), 빌드.UBR, 설치 종류(Client, Server), 아키텍처, 제품 이름 |
+| `os` (Windows) | `windows`, 표시 버전(26H2), 빌드.UBR, 설치 종류(Client, Server), 아키텍처, 제품 이름 |
+| `os` (Linux) | `linux`, 배포판(`ubuntu`, `rocky`), 배포판 버전, 실행 중인 커널, 아키텍처, 배포판 이름 |
 | `app` | `win`, 이름, 버전, 게시자, 범위(`machine64`, `machine32`, `user`), 실행 파일 버전 |
+| `pkg` | 아래 표 |
 | `kb` | 설치된 업데이트 번호 |
 | `source` | 읽은 곳, 성공 건수, 실패 건수 |
 | `#end` | `#`으로 시작하지 않는 행의 수. 다르면 중간에 잘린 파일이다 |
 
-종료 코드: 0 성공, 2 실행 환경 오류(32비트 PowerShell 등), 3 수집 실패. 실패하면 기존 결과 파일을 바꾸지 않는다.
+### `pkg` 행
+
+Linux 패키지 하나를 나타낸다. 설정 파일만 남은 패키지는 넣지 않는다.
+
+| 열 | deb | rpm |
+|---|---|---|
+| 종류 | `deb` | `rpm` |
+| 이름, 버전, 아키텍처 | 그대로 | 버전은 `epoch:version-release` |
+| 원본 패키지 | 이름(`libssl3t64` → `openssl`) | 원본 파일 이름(`openssl-3.2.2-6.el9_5.src.rpm`) |
+| 원본 버전 | 원본 패키지의 버전 | 빈 값 |
+| 모듈 | 빈 값 | 모듈 이름(`nodejs:20:...`) |
+| 만든 곳 | Maintainer | Vendor. 같은 배포판도 버전마다 다르다(Rocky 8은 `Rocky`, 9부터는 `Rocky Enterprise Software Foundation`) |
+| 저장소 | 설치된 버전을 제공하는 저장소. `Origin/Suite/Codename` 형식이며 여러 개면 <code>&#124;</code>로 구분한다. Origin이 없으면 `unlabeled`. 예: `Ubuntu/noble-backports/noble` | 빈 값 |
+| 상태 | dpkg 상태. `ii` 정상, `hi` 업데이트 고정 | 빈 값 |
+
+`dpkg`와 `rpm`에 기록된 것만 수집한다. 압축을 풀어 설치한 프로그램, snap, pip와 npm 패키지, 컨테이너 이미지 안의 프로그램은 들어 있지 않다.
+
+`source` 행의 성공 건수는 `pkg` 행의 수와 같아야 한다. 이름이나 버전을 읽지 못한 패키지는 넣지 않고 실패 건수에 더한다.
+
+저장소가 비어 있으면 배포판 패키지라고 볼 수 없다. 더 새로운 버전이 나와 저장소에서 빠진 버전이거나, 파일로 직접 설치한 패키지다.
+
+종료 코드: 0 성공, 2 실행 환경 오류(32비트 PowerShell, 지원하지 않는 배포판 등), 3 수집 실패. 실패하면 기존 결과 파일을 바꾸지 않는다.

@@ -48,6 +48,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --locked pre-commit run --all-files --show-diff-on-failure
       - run: uv run --locked mypy
+      - run: shellcheck collector/linux/*.sh
 
   test:
     name: 시험 (${{ matrix.name }})
@@ -67,6 +68,21 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --locked pytest
+
+  linux:
+    name: Linux 배포판 수집
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --locked pytest tests/integration
+        env:
+          KISA_SEC_DOCKER: "1"
 
   powershell:
     name: PowerShell 검사

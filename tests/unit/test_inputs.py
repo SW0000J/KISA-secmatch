@@ -16,6 +16,7 @@ from kisa_secmatch.feeds.kisa import (
 )
 from kisa_secmatch.inventory import (
     InventoryError,
+    LinuxInfo,
     WindowsInfo,
     collect,
     parse_inventory,
@@ -32,7 +33,7 @@ EXAMPLE = (ROOT / "shared/examples/windows.tsv").read_text(encoding="utf-8")
 def test_example_inventory_is_readable() -> None:
     inventory = parse_inventory(EXAMPLE)
     assert inventory.host == "EXAMPLE-PC"
-    assert inventory.windows == WindowsInfo(
+    assert inventory.system == WindowsInfo(
         "24H2", "26100.10251", "Client", "AMD64", "Windows 10 Pro"
     )
     assert [app.name for app in inventory.apps] == ["Node.js", "한컴오피스 2022 한글"]
@@ -49,12 +50,63 @@ def test_example_inventory_is_readable() -> None:
         ("26100.10251", "latest"),
         ("2026-12-16T03:00:02Z", "어제"),
         ("2026-12-16T03:00:02Z", "2026-12-16T03:00:02"),
+        # 개수가 맞지 않으면 일부가 빠진 파일이다.
+        ("source\tregistry-machine64\t1", "source\tregistry-machine64\t2"),
+        ("source\tregistry-machine64\t1", "source\tregistry-machine64\t많음"),
+        ("source\tregistry-machine64\t1\t0\n", "kb\tKB5000002\n"),
+        ("#format\t1", "#format\t1\n#format\t1"),
+        ("#end\t7", "#end\t7\nkb\tKB5000002"),
     ],
 )
 def test_broken_inventory_is_rejected(old: str, new: str) -> None:
     assert old in EXAMPLE
     with pytest.raises(InventoryError):
         parse_inventory(EXAMPLE.replace(old, new))
+
+
+def test_linux_inventory_is_readable() -> None:
+    text = (ROOT / "shared/examples/ubuntu.tsv").read_text(encoding="utf-8")
+    inventory = parse_inventory(text)
+    assert inventory.system == LinuxInfo(
+        "ubuntu", "24.04", "6.8.0-51-generic", "x86_64", "Ubuntu 24.04.1 LTS"
+    )
+    openssl, apache, nginx = inventory.packages
+    assert (openssl.name, openssl.source) == ("libssl3t64", "openssl")
+    assert openssl.origin == "Ubuntu/noble-security/noble"
+    assert (apache.origin, apache.status) == ("", "hi")
+    assert nginx.origin == "nginx/stable/noble"
+
+
+def test_rpm_inventory_keeps_module() -> None:
+    text = (ROOT / "shared/examples/rocky.tsv").read_text(encoding="utf-8")
+    openssl, nodejs = parse_inventory(text).packages
+    assert openssl.version == "1:3.2.2-6.el9_5"
+    assert nodejs.module.startswith("nodejs:20:")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("os\tlinux", "os\tplan9"),
+        ("os\tlinux\tubuntu", "os\tlinux\t"),
+        ("pkg\tdeb\tnginx\t", "pkg\tdeb\t"),
+        ("pkg\tdeb", "app\tdeb"),
+        ("pkg\tdeb\tnginx", "pkg\trpm\tnginx"),
+        ("pkg\tdeb\tnginx", "pkg\tdeb\t"),
+        ("pkg\tdeb\tnginx\t1.27.3-1~noble", "pkg\tdeb\tnginx\t"),
+        # 손상된 글자를 바꿔 읽은 버전으로는 비교할 수 없다.
+        ("1.27.3-1~noble\tamd64", "1.27\ufffd3-1~noble\tamd64"),
+        ("ubuntu\t24.04", "ubuntu\t"),
+        ("source\tdpkg\t3", "source\tdpkg\t4"),
+        ("source\tdpkg", "source\tother"),
+        ("source\tapt-origin\t2", "source\tdpkg\t3"),
+    ],
+)
+def test_broken_linux_inventory_is_rejected(old: str, new: str) -> None:
+    text = (ROOT / "shared/examples/ubuntu.tsv").read_text(encoding="utf-8")
+    assert old in text
+    with pytest.raises(InventoryError):
+        parse_inventory(text.replace(old, new))
 
 
 def test_inventory_without_apps_is_rejected() -> None:
@@ -65,7 +117,7 @@ def test_inventory_without_apps_is_rejected() -> None:
 
 
 def test_failed_source_is_reported() -> None:
-    text = EXAMPLE.replace("source\thotfix\t1\t0", "source\thotfix\t0\t1")
+    text = EXAMPLE.replace("source\thotfix\t1\t0", "source\thotfix\t1\t1")
     assert parse_inventory(text).warnings
 
 
