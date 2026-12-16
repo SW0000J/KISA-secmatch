@@ -10,6 +10,7 @@ from kisa_secmatch.versions import Version, parse
 
 _ARCHITECTURES = {"AMD64": "x64", "ARM64": "ARM64"}
 _FIRST_WINDOWS_11 = 22000
+_KNOWN_AFFECTED = 3
 
 type Fix = Mapping[str, Any]
 
@@ -59,11 +60,15 @@ def judge_windows(
     for item in document["Vulnerability"]:
         fixes = [
             fix
-            for fix in item.get("Remediations", [])
-            if fix.get("FixedBuild") and ids & set(fix.get("ProductID", []))
+            for fix in item.get("Remediations") or []
+            if fix.get("FixedBuild") and ids & set(fix["ProductID"])
         ]
         if fixes:
             results.append(_judge(item["CVE"], info.build, updates, fixes))
+        elif _is_affected(item, ids):
+            # 패치가 아직 없거나 자료에 빌드가 빠진 취약점을 조용히 버리지 않는다.
+            outcome = Outcome(Status.UNKNOWN, "수정 빌드가 적혀 있지 않음")
+            results.append(WindowsResult(item["CVE"], outcome, ""))
     return results
 
 
@@ -104,6 +109,13 @@ def _judge(
     return result(Status.AFFECTED, f"{fixed} 미만", fixed)
 
 
+def _is_affected(item: Mapping[str, Any], ids: set[str]) -> bool:
+    return any(
+        status.get("Type") == _KNOWN_AFFECTED and ids & set(status["ProductID"])
+        for status in item["ProductStatuses"]
+    )
+
+
 def _is_hotpatch(fix: Fix) -> bool:
     return "hotpatch" in str(fix.get("SubType", "")).casefold()
 
@@ -115,5 +127,6 @@ def _build(fix: Fix) -> str:
 
 
 def _kb(fix: Fix) -> str:
-    value = str((fix.get("Description") or {}).get("Value", ""))
+    description = fix.get("Description")
+    value = str(description.get("Value", "")) if isinstance(description, dict) else ""
     return f"KB{value}" if value.isdigit() else ""

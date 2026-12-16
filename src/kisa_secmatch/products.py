@@ -19,8 +19,11 @@ class Product:
     publisher: str
     kisa: str
     cve: str
+    keyword: str
     osv: str = ""
     version_from: str = "version"
+    other: str = ""
+    cves: tuple[str, ...] = ()
 
     def matches_app(self, app: App) -> bool:
         """설치된 프로그램이 이 제품인지 확인한다."""
@@ -28,7 +31,15 @@ class Product:
 
     def matches_kisa(self, name: str) -> bool:
         """KISA 표의 제품 이름이 이 제품인지 확인한다."""
-        return _full(self.kisa, name)
+        # "한컴오피스 2022 (Windows)"처럼 괄호로 덧붙인 설명은 뺀다.
+        plain = re.sub(r"\([^()]{0,100}\)", " ", name)
+        return _full(self.kisa, name) or _full(self.kisa, " ".join(plain.split()))
+
+    def mentioned_in(self, text: str) -> bool:
+        """이 제품일 수 있는 이름이 문장에 있는지 확인한다."""
+        if self.other:
+            text = re.sub(self.other, " ", text, flags=re.IGNORECASE)
+        return re.search(self.keyword, text, re.IGNORECASE) is not None
 
     def matches_cve(self, vendor: str, product: str) -> bool:
         """CVE 원본의 제품이 이 제품인지 확인한다."""
@@ -57,7 +68,10 @@ def load_products() -> list[Product]:
     """패키지에 포함된 이름 대응표를 읽는다."""
     path = files("kisa_secmatch") / "data" / "products.toml"
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    return [Product(**item) for item in data["product"]]
+    return [
+        Product(**{**item, "cves": tuple(item.get("cves", ()))})
+        for item in data["product"]
+    ]
 
 
 def match_apps(

@@ -46,6 +46,9 @@ def test_example_inventory_is_readable() -> None:
         ("#format\t1", "#format\t9"),
         ("app\twin\tNode.js\t", "app\twin\t"),
         ("kb\tKB5000001", "unknown\tvalue"),
+        ("26100.10251", "latest"),
+        ("2026-12-16T03:00:02Z", "어제"),
+        ("2026-12-16T03:00:02Z", "2026-12-16T03:00:02"),
     ],
 )
 def test_broken_inventory_is_rejected(old: str, new: str) -> None:
@@ -72,7 +75,7 @@ def test_collector_script_result_is_readable(tmp_path: Path) -> None:
     collect(ROOT / "collector/windows/kisa-sec-collect.ps1", output)
     inventory = parse_inventory(output.read_text(encoding="utf-8"))
     assert inventory.apps
-    assert not output.with_name("결과.tsv.tmp").exists()
+    assert list(tmp_path.iterdir()) == [output]
 
 
 LIST = """
@@ -81,6 +84,7 @@ LIST = """
 <td>2026-12-10</td></tr></table>
 """
 DETAIL = """
+<input name="nttId" value="7"><div class="content_html">
 <p>CVE-2026-0001</p>
 <table>
 <tr><th>취약점</th><th>제품명</th><th>영향받는 버전</th><th>해결 버전</th></tr>
@@ -91,24 +95,72 @@ DETAIL = """
 
 def test_parse_list_reads_number_title_day() -> None:
     expected = [("73001", "예시 제품 보안 업데이트 권고", "2026-12-10")]
-    assert parse_list(LIST) == expected
+    assert parse_list(LIST.encode()) == expected
+
+
+def test_parse_list_ignores_day_in_title() -> None:
+    page = LIST.replace("예시 제품", "2022.08.12 이전 제품")
+    assert parse_list(page.encode())[0][2] == "2026-12-10"
+
+
+def test_parse_list_without_day_is_error() -> None:
+    with pytest.raises(FeedError):
+        parse_list(LIST.replace("2026-12-10", "어제").encode())
+
+
+def test_parse_list_without_posts_is_error() -> None:
+    with pytest.raises(FeedError):
+        parse_list("<html>점검 중</html>".encode())
 
 
 def test_parse_detail_reads_table() -> None:
-    cves, rows = parse_detail(DETAIL)
-    assert cves == ("CVE-2026-0001",)
-    assert rows[0].product == "Node.js"
-    assert rows[0].affected.split() == ["1.0", "이상", "1.5", "미만"]
+    detail = parse_detail(DETAIL.encode(), "7")
+    assert detail.cves == ("CVE-2026-0001",)
+    assert detail.rows[0].product == "Node.js"
+    assert detail.rows[0].affected.split() == ["1.0", "이상", "1.5", "미만"]
+    assert not detail.unread
+
+
+def test_parse_detail_ignores_text_outside_body() -> None:
+    page = DETAIL + "</div><p>이전 글: CVE-2026-9999 Python</p>"
+    assert parse_detail(page.encode(), "7").cves == ("CVE-2026-0001",)
+
+
+def test_parse_detail_keeps_unknown_table_as_unread() -> None:
+    page = DETAIL.replace("영향받는 버전", "대상")
+    detail = parse_detail(page.encode(), "7")
+    assert not detail.rows
+    assert "Node.js" in detail.unread
+
+
+def test_parse_detail_rejects_table_outside_body() -> None:
+    page = DETAIL.replace(
+        '<div class="content_html">', '<div class="content_html"></div>'
+    )
+    with pytest.raises(FeedError):
+        parse_detail(page.encode(), "7")
+
+
+def test_parse_detail_requires_body() -> None:
+    with pytest.raises(FeedError):
+        parse_detail(DETAIL.replace("content_html", "other").encode(), "7")
 
 
 def test_parse_detail_rejects_changed_table() -> None:
     with pytest.raises(FeedError):
-        parse_detail(DETAIL.replace("<td>1.5</td>", ""))
+        parse_detail(DETAIL.replace("<td>1.5</td>", "").encode(), "7")
 
 
-def test_parse_knvd_rejects_dtd() -> None:
+def test_parse_detail_rejects_other_notice() -> None:
     with pytest.raises(FeedError):
-        parse_knvd(b'<!DOCTYPE rss [<!ENTITY a "b">]><rss></rss>')
+        parse_detail(DETAIL.encode(), "8")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_parse_knvd_rejects_dtd(encoding: str) -> None:
+    text = '<!DOCTYPE rss [<!ENTITY a "b">]><rss></rss>'
+    with pytest.raises((FeedError, UnicodeDecodeError)):
+        parse_knvd(text.encode(encoding))
 
 
 def result(url: str, text: str) -> Result:
@@ -125,29 +177,29 @@ def result(url: str, text: str) -> Result:
     return Result(parse_inventory(EXAMPLE), [finding], coverage, [], 1)
 
 
-def test_report_escapes_external_text() -> None:
-    page = render(
-        result("javascript:alert(1)", "<script>x</script>"), datetime.now(UTC)
-    )
+@pytest.mark.parametrize("url", ["javascript:alert(1)", "http://[x"])
+def test_report_escapes_external_text(url: str) -> None:
+    page = render(result(url, "<script>x</script>"), datetime.now(UTC))
     assert "<script>" not in page
     assert "javascript:" not in page
 
 
 def fetcher(store: Store, status: int, body: bytes) -> Fetcher:
-    found = Fetcher(store, delay=0)
     transport = httpx.MockTransport(lambda _: httpx.Response(status, content=body))
-    found._client = httpx.Client(transport=transport)
-    return found
+    return Fetcher(store, delay=0, transport=transport)
+
+
+def good(body: bytes) -> bytes:
+    if body != b"good":
+        raise ValueError("bad")
+    return body
 
 
 @pytest.mark.parametrize(("status", "body"), [(500, b"good"), (200, b"bad")])
 def test_fetch_rejects_wrong_response(tmp_path: Path, status: int, body: bytes) -> None:
     store = Store(tmp_path / "feeds.db")
-    with (
-        fetcher(store, status, body) as source,
-        pytest.raises(FeedError),
-    ):
-        source.get("https://example.org", max_age=60, check=lambda b: b == b"good")
+    with fetcher(store, status, body) as source, pytest.raises(FeedError):
+        source.get("https://example.org", max_age=60, parse=good)
     assert store.get("https://example.org") is None
     store.close()
 
@@ -155,10 +207,18 @@ def test_fetch_rejects_wrong_response(tmp_path: Path, status: int, body: bytes) 
 def test_fetch_uses_saved_response(tmp_path: Path) -> None:
     store = Store(tmp_path / "feeds.db")
     with fetcher(store, 200, b"good") as source:
-        source.get("https://example.org", max_age=60, check=lambda _: True)
+        source.get("https://example.org", max_age=60, parse=good)
     with fetcher(store, 500, b"") as source:
-        saved = source.get("https://example.org", max_age=60, check=lambda _: True)
+        saved = source.get("https://example.org", max_age=60, parse=good)
     assert saved == b"good"
+    store.close()
+
+
+def test_fetch_replaces_broken_saved_response(tmp_path: Path) -> None:
+    store = Store(tmp_path / "feeds.db")
+    store.put("https://example.org", b"bad")
+    with fetcher(store, 200, b"good") as source:
+        assert source.get("https://example.org", max_age=60, parse=good) == b"good"
     store.close()
 
 
@@ -181,13 +241,15 @@ def test_notices_stop_after_period_despite_pinned_post(tmp_path: Path) -> None:
     def answer(request: httpx.Request) -> httpx.Response:
         page = request.url.params.get("pageIndex")
         if page is None:
-            return httpx.Response(200, text=DETAIL + "</html>")
+            number = request.url.params["nttId"]
+            return httpx.Response(
+                200, text=DETAIL.replace('value="7"', f'value="{number}"')
+            )
         requested.append(page)
         return httpx.Response(200, text=pages[page])
 
     store = Store(tmp_path / "feeds.db")
-    source = Fetcher(store, delay=0)
-    source._client = httpx.Client(transport=httpx.MockTransport(answer))
+    source = Fetcher(store, delay=0, transport=httpx.MockTransport(answer))
     warnings: list[str] = []
     with source:
         notices = fetch_notices(

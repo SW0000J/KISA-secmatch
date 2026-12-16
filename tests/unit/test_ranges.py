@@ -3,16 +3,19 @@
 값은 실제 공지와 CVE 원본에서 문제가 됐던 경우를 바탕으로 만들었다.
 """
 
+import time
+
 import pytest
 
 from kisa_secmatch.judge.parsing import cve_ranges, kisa_ranges, osv_ranges
 from kisa_secmatch.judge.ranges import Range, evaluate
 from kisa_secmatch.models import Status
-from kisa_secmatch.versions import Version, parse
+from kisa_secmatch.versions import Version, parse, parse_exact
 
 AFFECTED = Status.AFFECTED
 SAFE = Status.NOT_AFFECTED
 UNKNOWN = Status.UNKNOWN
+NO_DATA = Status.NO_DATA
 
 
 def v(text: str) -> Version:
@@ -25,8 +28,8 @@ def kisa(*rows: tuple[str, str]) -> list[Range]:
     ranges: list[Range] = []
     for affected, fixed in rows:
         parsed = kisa_ranges(affected, fixed)
-        assert parsed is not None
-        ranges += parsed
+        assert parsed.readable
+        ranges += parsed.ranges
     return ranges
 
 
@@ -88,8 +91,8 @@ OPENSSL = [
         ("22.23.3", OPEN_NODE, AFFECTED),
         ("24.22.0", OPEN_NODE, AFFECTED),
         # 자료에 없는 계열은 안전하다고 하지 않는다.
-        ("3.3.2", OPENSSL, UNKNOWN),
-        ("1.1.1w", OPENSSL, UNKNOWN),
+        ("3.3.2", OPENSSL, NO_DATA),
+        ("1.1.1w", OPENSSL, NO_DATA),
         ("3.0.18", OPENSSL, AFFECTED),
         ("3.5.5", OPENSSL, SAFE),
         ("17.0.20.1", [("17.0.21 이하", "Oracle 보안 패치 적용")], AFFECTED),
@@ -99,7 +102,49 @@ OPENSSL = [
         ("2026.4", [("2026.2.1 이하", "2026.4")], SAFE),
         ("5.0", [("모든 버전", "패치 예정")], AFFECTED),
         ("10.3.26", [("10.3.26", "10.3.27")], AFFECTED),
-        ("10.3.20", [("10.3.26", "10.3.27")], UNKNOWN),
+        ("10.3.20", [("10.3.26", "10.3.27")], NO_DATA),
+        # 같은 주 버전의 줄이 둘이면 어느 계열인지 알 수 없다.
+        ("22.23.5", [("22.23.4 미만", ""), ("22.24.0 미만", "")], UNKNOWN),
+        ("22.24.0", [("22.23.4 미만", ""), ("22.24.0 미만", "")], SAFE),
+        ("22.24.0", [("모든 버전", ""), ("22.24.0 미만", "")], AFFECTED),
+        # "12.0 이하"가 12.0.0.4204를 포함하는지 알 수 없다.
+        ("12.0.0.4204", [("12.0 이하", "")], UNKNOWN),
+        ("22.23.5", [("22.x 이하", "")], AFFECTED),
+        ("23.0.0", [("22.x 이하", "")], SAFE),
+        ("22.1.0", [("22.x 미만", "")], SAFE),
+        ("22.23.5", [("22.0.0 ~ 22.23.9", "")], AFFECTED),
+        ("22.24.0", [("22.0.0 ~ 22.23.9", "")], SAFE),
+        ("22.23.5", [("22.0.0 ~ 22.24.0 미만", "")], AFFECTED),
+        ("22.23.5", [("22.0.0 이상 ~ 22.24.0 미만", "")], AFFECTED),
+        # 범위 밖이어도 같은 주 버전의 다른 버전이 영향받으면 알 수 없다.
+        ("22.23.5", [("18.20.0 미만, 22.23.6", "")], UNKNOWN),
+        ("22.23.7", [("18.20.0 미만, 22.23.6", "")], SAFE),
+        ("22.23.5", [("22.0.0 이상", "22.24.0")], AFFECTED),
+        ("22.24.0", [("22.0.0 이상", "22.24.0")], SAFE),
+        ("22.24.0", [("모든 버전", "22.24.0")], SAFE),
+        ("24.1.0", [("모든 버전", "22.24.0")], UNKNOWN),
+        # 다른 주 버전의 세부 표기가 계열 구분에 영향을 주면 안 된다.
+        (
+            "17.0.22",
+            [("8u511 이하\n8u511-perf 이하\n17.0.21 이하\n21.0.13 이하", "")],
+            SAFE,
+        ),
+        (
+            "17.0.21",
+            [("8u511 이하\n8u511-perf 이하\n17.0.21 이하\n21.0.13 이하", "")],
+            AFFECTED,
+        ),
+        # 한 칸에 여러 줄로 적힌 계열
+        (
+            "24.23.0",
+            [("24.0.0 이상 24.24.0 미만\n22.0.0 이상 22.24.0 미만", "")],
+            AFFECTED,
+        ),
+        (
+            "22.23.5",
+            [("24.0.0 이상 24.24.0 미만\n22.0.0 이상 22.24.0 미만", "")],
+            AFFECTED,
+        ),
     ],
 )
 def test_kisa_table(
@@ -109,23 +154,51 @@ def test_kisa_table(
 
 
 @pytest.mark.parametrize(
-    "text", ["", "핫픽스 미적용", "2.0.50727.9077 및 4.8.4813.0 미만", "구버전 이하"]
+    "text",
+    [
+        "",
+        "핫픽스 미적용",
+        "2.0.50727.9077 및 4.8.4813.0 미만",
+        "구버전 이하",
+        "143.0.7499.40/41 미만",
+        "14.1-73.64 FIPS 미만",
+        "1.0 이상 2.0 미만 3.0 이상 4.0 미만",
+        "1.0 초과 2.0 미만",
+        "22.0.0 22.23.9",
+        "22.0.0-22.23.9",
+        "22.0.0 - 22.23.9",
+        "가" * 3000,
+    ],
 )
-def test_kisa_unreadable_returns_none(text: str) -> None:
-    assert kisa_ranges(text, "") is None
+def test_kisa_unreadable_is_recorded(text: str) -> None:
+    assert not kisa_ranges(text, "").readable
+
+
+def test_kisa_long_cell_is_fast() -> None:
+    start = time.perf_counter()
+    kisa_ranges("1" * 1999, "")
+    kisa_ranges("a " * 999, "")
+    assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize("text", ["40/41", "1.2 beta", "", "1" * 5000])
+def test_parse_exact_rejects_extra_text(text: str) -> None:
+    assert parse_exact(text) is None
 
 
 def test_cve_listed_version_only_is_unknown_for_others() -> None:
-    ranges = cve_ranges({"versions": [{"version": "17.0.21", "status": "affected"}]})
-    assert ranges is not None
+    parsed = cve_ranges({"versions": [{"version": "17.0.21", "status": "affected"}]})
+    assert parsed.readable
+    ranges = parsed.ranges
     assert evaluate(v("17.0.21"), ranges).status is AFFECTED
-    assert evaluate(v("17.0.20.1"), ranges).status is UNKNOWN
+    assert evaluate(v("17.0.20.1"), ranges).status is NO_DATA
 
 
 def test_cve_same_start_and_end_means_everything_below() -> None:
     entry = {"version": "157.0.1", "lessThan": "157.0.1", "status": "affected"}
-    ranges = cve_ranges({"versions": [entry]})
-    assert ranges is not None
+    parsed = cve_ranges({"versions": [entry]})
+    assert parsed.readable
+    ranges = parsed.ranges
     assert evaluate(v("156.0.9"), ranges).status is AFFECTED
     assert evaluate(v("157.0.1"), ranges).status is SAFE
 
@@ -137,26 +210,72 @@ def test_cve_change_at_end_is_readable() -> None:
         "status": "affected",
         "changes": [{"at": "12.0.0.4426", "status": "unaffected"}],
     }
-    ranges = cve_ranges({"versions": [entry]})
-    assert ranges is not None
+    parsed = cve_ranges({"versions": [entry]})
+    assert parsed.readable
+    ranges = parsed.ranges
     assert evaluate(v("12.0.0.4204"), ranges).status is AFFECTED
     assert evaluate(v("12.0.0.4426"), ranges).status is SAFE
 
 
-def test_cve_change_in_middle_is_unreadable() -> None:
+def test_cve_change_in_middle_is_unsure() -> None:
     entry = {
         "version": "10.2.0",
         "lessThan": "10.2.18-h16",
         "status": "affected",
         "changes": [{"at": "10.2.7-h42", "status": "unaffected"}],
     }
-    assert cve_ranges({"versions": [entry]}) is None
+    parsed = cve_ranges({"versions": [entry]})
+    assert not parsed.ranges
+    assert parsed.unsure[0].contains(v("10.2.9"))
+
+
+def test_cve_text_lists_single_versions() -> None:
+    entries = [
+        {"version": text, "status": "affected"}
+        for text in ("= 2.45.0", ">= 2.43.0, < 2.43.4", "< 2.39.4")
+    ]
+    parsed = cve_ranges({"versions": entries})
+    assert parsed.readable
+    results = {
+        "2.45.0": AFFECTED,
+        "2.43.1": AFFECTED,
+        "2.43.5": UNKNOWN,
+        "2.46.0": SAFE,
+    }
+    for text, expected in results.items():
+        assert evaluate(v(text), parsed.ranges).status is expected
+
+
+@pytest.mark.parametrize("value", [None, []])
+def test_empty_lists_are_unreadable(value: object) -> None:
+    assert not cve_ranges({"versions": value}).readable
+    assert not osv_ranges([{"ranges": value}]).readable
+    assert not osv_ranges([{"ranges": [{"events": value}]}]).readable
+
+
+def test_cve_unknown_status_is_unsure() -> None:
+    entry = {"version": "24.0.0", "lessThan": "24.5.0", "status": "unknown"}
+    assert cve_ranges({"versions": [entry]}).unsure
+
+
+def test_cve_wildcard_end_covers_whole_branch() -> None:
+    entries = [
+        {"version": "22.0", "lessThan": "22.*", "status": "affected"},
+        {"version": "24.0", "lessThan": "24.24.0", "status": "affected"},
+    ]
+    ranges = cve_ranges({"versions": entries}).ranges
+    outcome = evaluate(v("22.5.0"), ranges)
+    assert outcome.status is AFFECTED
+    assert outcome.fixed is None
+    assert evaluate(v("24.24.0"), ranges).status is SAFE
+    assert evaluate(v("25.0.0"), ranges).status is SAFE
 
 
 def test_cve_text_range_is_readable() -> None:
     entry = {"version": ">= 2.28.0, < 2.28.6", "status": "affected"}
-    ranges = cve_ranges({"versions": [entry]})
-    assert ranges is not None
+    parsed = cve_ranges({"versions": [entry]})
+    assert parsed.readable
+    ranges = parsed.ranges
     assert evaluate(v("2.28.5"), ranges).status is AFFECTED
     assert evaluate(v("2.28.6"), ranges).status is SAFE
 
@@ -182,23 +301,26 @@ OSV = [
     [("3.12.10", AFFECTED), ("3.12.11", SAFE), ("3.10.2", AFFECTED)],
 )
 def test_osv_events(installed: str, expected: Status) -> None:
-    ranges = osv_ranges(OSV)
-    assert ranges is not None
+    parsed = osv_ranges(OSV)
+    assert parsed.readable
+    ranges = parsed.ranges
     assert evaluate(v(installed), ranges, complete=True).status is expected
 
 
 def test_osv_before_introduced_is_safe_only_when_complete() -> None:
-    ranges = osv_ranges(
+    parsed = osv_ranges(
         [{"ranges": [{"events": [{"introduced": "3.13.0"}, {"fixed": "3.13.4"}]}]}]
     )
-    assert ranges is not None
+    assert parsed.readable
+    ranges = parsed.ranges
     assert evaluate(v("3.12.10"), ranges, complete=True).status is SAFE
-    assert evaluate(v("3.12.10"), ranges).status is UNKNOWN
+    assert evaluate(v("3.12.10"), ranges).status is NO_DATA
 
 
 def test_range_without_fix_is_affected() -> None:
-    ranges = osv_ranges([{"ranges": [{"events": [{"introduced": "1.0"}]}]}])
-    assert ranges is not None
+    parsed = osv_ranges([{"ranges": [{"events": [{"introduced": "1.0"}]}]}])
+    assert parsed.readable
+    ranges = parsed.ranges
     outcome = evaluate(v("9.0"), ranges)
     assert outcome.status is AFFECTED
     assert outcome.fixed is None

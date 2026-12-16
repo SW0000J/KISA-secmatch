@@ -1,7 +1,9 @@
 """여러 모듈이 함께 쓰는 자료형."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from kisa_secmatch.versions import Version
 
@@ -11,7 +13,10 @@ class Status(StrEnum):
 
     AFFECTED = "affected"
     NOT_AFFECTED = "not_affected"
+    # 자료를 해석하지 못했거나 안전한지 불분명하다. "영향 없음"을 막는다.
     UNKNOWN = "unknown"
+    # 이 버전에 관한 내용이 자료에 없다. 다른 자료의 판단을 따른다.
+    NO_DATA = "no_data"
 
 
 class Verdict(StrEnum):
@@ -24,11 +29,15 @@ class Verdict(StrEnum):
 
 @dataclass(frozen=True)
 class Outcome:
-    """버전 범위 비교 결과와 이유."""
+    """버전 범위 비교 결과와 이유.
+
+    ``before_start``는 자료에 적힌 시작 버전보다 낮다는 것이 유일한 근거일 때 참이다.
+    """
 
     status: Status
     reason: str
     fixed: Version | None = None
+    before_start: bool = False
 
 
 @dataclass(frozen=True)
@@ -51,6 +60,8 @@ class Notice:
     published: str
     cves: tuple[str, ...]
     rows: tuple["NoticeRow", ...] = ()
+    # 버전 표로 읽지 못한 본문. 제품 이름이 있는지 확인하는 데만 쓴다.
+    unread: str = ""
 
 
 @dataclass(frozen=True)
@@ -61,6 +72,14 @@ class NoticeRow:
     product: str
     affected: str
     fixed: str
+
+
+@dataclass(frozen=True)
+class CveRecord:
+    """CVE 원본에서 판정에 필요한 값."""
+
+    affected: tuple[Mapping[str, Any], ...]
+    cvss: float | None = None
 
 
 @dataclass(frozen=True)

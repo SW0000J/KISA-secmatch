@@ -8,6 +8,7 @@ from kisa_secmatch.inventory import App, WindowsInfo
 from kisa_secmatch.judge.apps import combine, cve_evidence, kisa_evidence
 from kisa_secmatch.judge.windows import judge_windows, msrc_product_name
 from kisa_secmatch.models import (
+    CveRecord,
     Evidence,
     Notice,
     NoticeRow,
@@ -38,7 +39,11 @@ def evidence(*statuses: Status) -> list[Evidence]:
     [
         ([Status.AFFECTED], Verdict.AFFECTED),
         ([Status.AFFECTED, Status.UNKNOWN], Verdict.AFFECTED),
+        ([Status.AFFECTED, Status.NO_DATA], Verdict.AFFECTED),
         ([Status.AFFECTED, Status.NOT_AFFECTED], Verdict.CHECK),
+        ([Status.NOT_AFFECTED, Status.UNKNOWN], Verdict.CHECK),
+        ([Status.NOT_AFFECTED, Status.NO_DATA], Verdict.NOT_AFFECTED),
+        ([Status.NO_DATA], Verdict.CHECK),
         ([Status.NOT_AFFECTED, Status.NOT_AFFECTED], Verdict.NOT_AFFECTED),
         ([Status.UNKNOWN], Verdict.CHECK),
         ([], Verdict.CHECK),
@@ -46,6 +51,25 @@ def evidence(*statuses: Status) -> list[Evidence]:
 )
 def test_combine(statuses: list[Status], expected: Verdict) -> None:
     assert combine(evidence(*statuses))[0] is expected
+
+
+@pytest.mark.parametrize(
+    ("silent_before_start", "expected"),
+    [(True, Verdict.NOT_AFFECTED), (False, Verdict.CHECK)],
+)
+def test_combine_start_version_needs_agreement(
+    silent_before_start: bool, expected: Verdict
+) -> None:
+    items = [
+        Evidence("OSV", "", "", Outcome(Status.NOT_AFFECTED, "", before_start=True)),
+        Evidence(
+            "CVE",
+            "",
+            "",
+            Outcome(Status.NO_DATA, "", before_start=silent_before_start),
+        ),
+    ]
+    assert combine(items)[0] is expected
 
 
 @pytest.mark.parametrize(
@@ -114,6 +138,49 @@ def test_kisa_unreadable_row_prevents_safe() -> None:
     assert found.outcome.status is Status.UNKNOWN
 
 
+def test_kisa_row_without_cve_uses_notice_cves() -> None:
+    rows = (NoticeRow((), "Node.js", "22.24.0 미만", "22.24.0"),)
+    found = kisa_evidence(
+        product("Node.js"),
+        v("22.23.5"),
+        "CVE-2026-0001",
+        Notice("1", "", "", "", ("CVE-2026-0001",), rows),
+    )
+    assert found is not None
+    assert found.outcome.status is Status.AFFECTED
+
+
+def node_item(**values: Any) -> dict[str, Any]:
+    entry = {"version": "22.0.0", "status": "affected", **values}
+    return {"vendor": "nodejs", "product": "node", "versions": [entry]}
+
+
+def test_cve_worst_item_is_used() -> None:
+    items = (node_item(lessThan="22.1.0"), node_item(lessThan="22.24.0"))
+    for order in (items, items[::-1]):
+        found = cve_evidence(
+            product("Node.js"), v("22.23.5"), "CVE-2026-0001", CveRecord(order)
+        )
+        assert found is not None
+        assert found.outcome.status is Status.AFFECTED
+
+
+def test_cve_split_branch_is_not_safe() -> None:
+    changes = [{"at": "22.10.0", "status": "unaffected"}]
+    record = CveRecord((node_item(lessThan="22.24.0", changes=changes),))
+    found = cve_evidence(product("Node.js"), v("22.23.5"), "CVE-2026-0001", record)
+    assert found is not None
+    assert found.outcome.status is Status.UNKNOWN
+
+
+def test_cve_default_affected_covers_unlisted_version() -> None:
+    item = {**node_item(), "defaultStatus": "affected"}
+    record = CveRecord((item,))
+    found = cve_evidence(product("Node.js"), v("22.23.5"), "CVE-2026-0001", record)
+    assert found is not None
+    assert found.outcome.status is Status.UNKNOWN
+
+
 def test_cve_default_affected_prevents_safe() -> None:
     item = {
         "vendor": "nodejs",
@@ -121,7 +188,7 @@ def test_cve_default_affected_prevents_safe() -> None:
         "defaultStatus": "affected",
         "versions": [{"version": "0", "lessThan": "22.24.0", "status": "affected"}],
     }
-    record = {"cna": {"affected": [item]}}
+    record = CveRecord((item,))
     found = cve_evidence(product("Node.js"), v("22.24.0"), "CVE-2026-0001", record)
     assert found is not None
     assert found.outcome.status is Status.UNKNOWN
@@ -144,6 +211,7 @@ def msrc(*fixes: tuple[str, str, str]) -> dict[str, Any]:
         "Vulnerability": [
             {
                 "CVE": "CVE-2026-0001",
+                "ProductStatuses": [{"ProductID": ["1"], "Type": 3}],
                 "Remediations": [
                     {
                         "SubType": kind,

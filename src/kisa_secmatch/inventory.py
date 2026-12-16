@@ -1,7 +1,9 @@
 """수집 결과 파일을 만들고 읽는다. 형식은 shared/INVENTORY-FORMAT.md에 있다."""
 
+import re
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 FORMAT_VERSION = "1"
@@ -98,10 +100,18 @@ def parse_inventory(text: str) -> Inventory:
         if row[0] == "source" and row[3] != "0"
     )
     host, collected_at = header["#host"]
+    windows = WindowsInfo(*systems[0][2:])
+    if not re.fullmatch(r"\d{1,6}\.\d{1,6}", windows.build):
+        raise InventoryError("Windows 빌드 번호의 형식이 다릅니다.")
+    try:
+        if datetime.fromisoformat(collected_at).tzinfo is None:
+            raise InventoryError("수집 시각에 시간대가 없습니다.")
+    except ValueError as error:
+        raise InventoryError("수집 시각의 형식이 다릅니다.") from error
     return Inventory(
         host=host,
         collected_at=collected_at,
-        windows=WindowsInfo(*systems[0][2:]),
+        windows=windows,
         apps=apps,
         updates=frozenset(row[1] for row in rows if row[0] == "kb"),
         warnings=warnings,

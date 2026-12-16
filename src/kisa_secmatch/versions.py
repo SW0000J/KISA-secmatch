@@ -9,6 +9,8 @@ _VERSION = re.compile(r"(?<![\w.])v?(\d[0-9a-z]*(?:[._+\-][0-9a-z]+)*)", re.IGNO
 _TOKEN = re.compile(r"\d+|[a-z]+")
 _PRE_RELEASE = {"alpha", "beta", "rc", "dev", "pre", "preview"}
 
+_MAX_LENGTH = 100
+
 type Token = tuple[int, int, int, str]
 _END: Token = (0, 0, 0, "")
 
@@ -48,6 +50,11 @@ class Version:
                 return -1 if left < right else 1
         return 0
 
+    def extends(self, other: "Version") -> bool:
+        """``other`` 뒤에 자리가 더 붙은 버전인지 확인한다."""
+        size = len(other.tokens)
+        return self != other and self.tokens[:size] == other.tokens
+
     def branch(self, depth: int) -> tuple[Token, ...]:
         """앞에서부터 ``depth``개 값을 버전 계열로 돌려준다."""
         padded = self.tokens + (_END,) * max(0, depth - len(self.tokens))
@@ -56,10 +63,22 @@ class Version:
 
 def parse(text: str) -> Version | None:
     """문자열에서 처음 나오는 버전을 읽는다. 없으면 ``None``이다."""
-    match = _VERSION.search(text.strip())
-    if match is None:
-        return None
-    raw = match.group(1)
+    match = _VERSION.search(text.strip()[:_MAX_LENGTH])
+    return _build(match.group(1)) if match else None
+
+
+def parse_exact(text: str) -> Version | None:
+    """전체가 버전 하나일 때만 읽는다.
+
+    ``143.0.7499.40/41``처럼 다른 내용이 붙은 값을 일부만 읽으면 범위를 잘못
+    해석하므로 ``None``을 돌려준다.
+    """
+    text = text.strip()
+    match = _VERSION.fullmatch(text) if len(text) <= _MAX_LENGTH else None
+    return _build(match.group(1)) if match else None
+
+
+def _build(raw: str) -> Version:
     words = _TOKEN.findall(raw.lower())
     tokens: list[Token] = []
     for index, word in enumerate(words):

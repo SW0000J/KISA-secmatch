@@ -39,6 +39,14 @@ class Store:
                 (url, body, time.time()),
             )
 
+    def bodies(self, prefix: str) -> list[bytes]:
+        """주소가 ``prefix``로 시작하는 응답을 모두 돌려준다."""
+        rows = self._db.execute(
+            "SELECT body FROM responses WHERE substr(url, 1, ?) = ? ORDER BY url",
+            (len(prefix), prefix),
+        )
+        return [bytes(row[0]) for row in rows]
+
     def close(self) -> None:
         """DB를 닫는다."""
         self._db.close()
