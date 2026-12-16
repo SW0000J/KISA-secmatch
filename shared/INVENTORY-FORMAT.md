@@ -30,7 +30,7 @@ Linux 패키지 하나를 나타낸다. 설정 파일만 남은 패키지는 넣
 | 원본 패키지 | 이름(`libssl3t64` → `openssl`) | 원본 파일 이름(`openssl-3.2.2-6.el9_5.src.rpm`) |
 | 원본 버전 | 원본 패키지의 버전 | 빈 값 |
 | 모듈 | 빈 값 | 모듈 이름(`nodejs:20:...`) |
-| 만든 곳 | Maintainer | Vendor |
+| 만든 곳 | Maintainer | Vendor. 같은 배포판도 버전마다 다르다(Rocky 8은 `Rocky`, 9부터는 `Rocky Enterprise Software Foundation`) |
 | 저장소 | 설치된 버전을 제공하는 저장소의 Origin. 여러 개면 쉼표로 구분. 이름이 없는 저장소는 `unlabeled` | 빈 값 |
 | 상태 | dpkg 상태. `ii` 정상, `hi` 업데이트 고정 | 빈 값 |
 

@@ -98,9 +98,9 @@ def test_rpm_packages_match_rpm(name: str) -> None:
     assert isinstance(inventory.system, LinuxInfo)
     version = inventory.system.version.partition(".")[0]
     assert f"{inventory.system.id} {version}" == name
-    assert {p.vendor for p in inventory.packages} == {
-        "Rocky Enterprise Software Foundation"
-    }
+    # Rocky 8과 9 이후는 같은 곳에서 만들었지만 적는 이름이 다르다.
+    vendor = "Rocky" if version == "8" else "Rocky Enterprise Software Foundation"
+    assert {p.vendor for p in inventory.packages} == {vendor}
     assert inventory.warnings == ()
 
 
