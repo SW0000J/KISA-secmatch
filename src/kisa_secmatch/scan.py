@@ -162,12 +162,11 @@ class Scanner:
                 found.append(_check(item, _INCOMPLETE))
             groups.append((name, found))
         self._progress("판정: Windows와 Microsoft 제품 (자료가 커서 시간이 걸림)")
-        related: dict[str, list[Notice]] = {}
-        for notice in notices:
-            for cve in notice.cves:
-                related.setdefault(cve, []).append(notice)
         scan = MicrosoftScan(
-            self._fetcher, self._coverage.errors.append, related, self._kev
+            self._fetcher,
+            self._coverage.errors.append,
+            [*notices, *domestic],
+            self._kev,
         )
         groups += scan.run(
             system,

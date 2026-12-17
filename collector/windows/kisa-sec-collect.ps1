@@ -101,7 +101,9 @@ function Add-NetFrameworkRow([string]$Kind, [string]$Key, [string]$Folder, [stri
 try {
     $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     if (-not $os.CurrentBuild -or $null -eq $os.UBR) { throw 'Windows build number not found.' }
-    Add-Row @('os', 'windows', $os.DisplayVersion, "$($os.CurrentBuild).$($os.UBR)", $os.InstallationType, $env:PROCESSOR_ARCHITECTURE, $os.ProductName)
+    # Windows 10 before 20H2 has no DisplayVersion.
+    $release = if ($os.DisplayVersion) { $os.DisplayVersion } else { $os.ReleaseId }
+    Add-Row @('os', 'windows', $release, "$($os.CurrentBuild).$($os.UBR)", $os.InstallationType, $env:PROCESSOR_ARCHITECTURE, $os.ProductName)
 
     $total = 0
     $total += Add-AppRow 'LocalMachine' 'Registry64' 'machine64'
@@ -113,12 +115,18 @@ try {
     $oldRuntime = Join-Path (Split-Path -Parent $runtime.TrimEnd('\')) 'v2.0.50727'
     $count = 0
     $failed = 0
-    foreach ($add in @(
-            { Add-OfficeRow },
-            { Add-NetFrameworkRow 'net4' 'v4\Full' $runtime '^4\.([6-9]|\d\d)\.' },
-            { Add-NetFrameworkRow 'net35' 'v3.5' $oldRuntime '^2\.0\.50727\.' }
-        )) {
-        try { if (& $add) { $count++ } } catch { $failed++ }
+    $components = [ordered]@{
+        office = { Add-OfficeRow }
+        net4   = { Add-NetFrameworkRow 'net4' 'v4\Full' $runtime '^4\.([6-9]|\d\d)\.' }
+        net35  = { Add-NetFrameworkRow 'net35' 'v3.5' $oldRuntime '^2\.0\.50727\.' }
+    }
+    foreach ($kind in $components.Keys) {
+        try { if (& $components[$kind]) { $count++ } }
+        catch {
+            # An empty version tells the reader that it is installed but unknown.
+            Add-Row @('comp', $kind, '', '', '')
+            $failed++
+        }
     }
     Add-Row @('source', 'component', $count, $failed)
 

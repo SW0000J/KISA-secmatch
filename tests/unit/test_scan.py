@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from kisa_secmatch.feeds.http import FeedError, Fetcher
-from kisa_secmatch.inventory import App, Inventory, WindowsInfo
+from kisa_secmatch.inventory import App, Component, Inventory, WindowsInfo
 from kisa_secmatch.models import Verdict
 from kisa_secmatch.report import render
 from kisa_secmatch.scan import Result, Scanner
@@ -32,7 +32,10 @@ SAFE = (CVE, "Node.js", "18.19.0 미만", "18.19.0")
 
 def inventory(*apps: App, build: str = "26100.10251") -> Inventory:
     info = WindowsInfo("24H2", build, "Client", "AMD64", "Windows 10 Pro")
-    return Inventory("PC", "2026-12-16T00:00:00Z", info, apps, (), frozenset(), ())
+    net = Component("net4", "4.8.9366.0", "533325", "")
+    return Inventory(
+        "PC", "2026-12-16T00:00:00Z", info, apps, (), frozenset(), (), (net,)
+    )
 
 
 def table(*rows: tuple[str, str, str, str], fixed: str = "해결 버전") -> str:
@@ -184,7 +187,7 @@ def test_patched_products_have_no_findings(site: Site, store: Store) -> None:
     assert not result.coverage.errors
     assert [(item.name, item.count) for item in result.compared] == [
         ("Node.js 22.23.5", 1),
-        (".NET Framework", 0),
+        (".NET Framework 4.8.1 4.8.9366.0", 0),
         ("Windows 26100.10251", 2),
     ]
 
@@ -429,6 +432,26 @@ def test_windows_vulnerability_without_build_needs_check(
     site.months["2026-Dec"] = msrc(("CVE-2026-9002", None))
     result = run(site, store, NODE)
     assert verdicts(result, "Windows") == {Verdict.CHECK}
+
+
+def test_newer_windows_fix_replaces_older(site: Site, store: Store) -> None:
+    site.months["2026-Nov"] = msrc(("CVE-2026-9001", "26100.9000"))
+    result = run(site, store, NODE, build="26100.10000")
+    assert verdicts(result, "Windows") == {Verdict.AFFECTED}
+
+
+def test_early_document_is_not_used_for_windows(site: Site, store: Store) -> None:
+    early = json.dumps(site.months["2026-Dec"]).replace(WINDOWS, "Azure")
+    site.months["Dec-2026"] = json.loads(early)
+    result = run(site, store, NODE)
+    assert not result.findings
+    assert not result.coverage.errors
+
+
+def test_knvd_notice_is_used_for_microsoft_products(site: Site, store: Store) -> None:
+    site.knvd = [("CVE-2026-7777 | Microsoft OneDrive 취약점", "https://example.org/1")]
+    drive = App("Microsoft OneDrive", "1.0", "Microsoft Corporation", "", "")
+    assert verdicts(run(site, store, drive), "OneDrive") == {Verdict.CHECK}
 
 
 def test_windows_is_compared_beyond_kisa_notices(site: Site, store: Store) -> None:

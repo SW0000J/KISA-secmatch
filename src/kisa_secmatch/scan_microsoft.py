@@ -1,22 +1,20 @@
 """Windows와 Microsoft 제품을 Microsoft의 공식 자료와 비교한다."""
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import date, timedelta
+import re
+from collections.abc import Callable, Iterable, Sequence
+from datetime import date
 from typing import Any
 
 from kisa_secmatch.feeds.http import FeedError, Fetcher
-from kisa_secmatch.feeds.msrc import fetch_month, fetch_month_names
-from kisa_secmatch.feeds.office import OFFICE_PAGE, fetch_office_releases
-from kisa_secmatch.inventory import Component, WindowsInfo
-from kisa_secmatch.judge.apps import best_fix, combine
-from kisa_secmatch.judge.microsoft import (
-    OFFICE_NAME,
-    MicrosoftApp,
-    find_office_cves,
-    judge_document,
-    judge_office,
+from kisa_secmatch.feeds.msrc import Month, fetch_month, fetch_month_names
+from kisa_secmatch.feeds.office import (
+    OFFICE_PAGE,
+    OfficeRelease,
+    fetch_office_releases,
 )
+from kisa_secmatch.inventory import WindowsInfo
+from kisa_secmatch.judge.apps import best_fix, combine
+from kisa_secmatch.judge.microsoft import MicrosoftApp, make_judge
 from kisa_secmatch.judge.windows import (
     MicrosoftResult,
     judge_windows,
@@ -29,24 +27,7 @@ _WINDOWS_MONTHS = 2
 _MSRC_PAGE = "https://msrc.microsoft.com/update-guide/vulnerability/"
 MSRC = "MSRC"
 OFFICE = "Office 업데이트 페이지"
-
-
-@dataclass
-class _Progress:
-    """제품 하나를 여러 달의 문서와 비교한 결과."""
-
-    results: dict[str, MicrosoftResult] = field(default_factory=dict)
-    # 받지 못한 문서와 이 제품이 없는 문서의 수
-    failed: int = 0
-    absent: int = 0
-
-    def add(self, results: Iterable[MicrosoftResult] | None) -> None:
-        """새 문서부터 차례로 부른다. 같은 취약점은 새 문서의 값을 쓴다."""
-        if results is None:
-            self.absent += 1
-            return
-        for result in results:
-            self.results.setdefault(result.cve, result)
+_FAILED = "Microsoft 자료 일부를 받지 못해 빠진 취약점이 있을 수 있음 (위의 경고 참고)"
 
 
 class MicrosoftScan:
@@ -56,7 +37,7 @@ class MicrosoftScan:
         self,
         fetcher: Fetcher,
         warn: Callable[[str], None],
-        related: Mapping[str, Sequence[Notice]],
+        notices: Sequence[Notice],
         exploited: set[str],
     ) -> None:
         """비교를 준비한다.
@@ -64,13 +45,17 @@ class MicrosoftScan:
         Args:
             fetcher: 외부 자료를 받는 수집기.
             warn: 받지 못한 자료를 알리는 함수.
-            related: KISA 공지에 나온 취약점과 그 공지.
+            notices: KISA 공지와 KNVD 공지.
             exploited: 실제 악용이 확인된 취약점.
         """
         self._fetcher = fetcher
         self._warn = warn
-        self._related = related
+        self._notices = notices
         self._exploited = exploited
+        self._related: dict[str, list[Notice]] = {}
+        for notice in notices:
+            for cve in notice.cves:
+                self._related.setdefault(cve, []).append(notice)
 
     def run(
         self,
@@ -93,112 +78,152 @@ class MicrosoftScan:
             oldest: 비교할 KISA 공지의 시작일.
             doubt: KISA 공지를 다 읽지 못했을 때, 안전하다고 할 수 없는 이유.
         """
-        windows = _Progress()
-        products = [_Progress() for _ in apps]
-        office_cves: set[str] = set()
-        for index, document in enumerate(self._documents(oldest)):
-            recent = index < _WINDOWS_MONTHS
+        releases = self._fetch_office(any(app.is_office for app in apps))
+        judges = [
+            make_judge(app, system, updates, releases or (), self._related)
+            for app in apps
+        ]
+        windows = _WindowsProgress()
+        located: set[str] = set()
+        failed = False
+        for recent, document in self._documents(oldest):
             if document is None:
-                for progress in (*products, *([windows] if recent else [])):
-                    progress.failed += 1
+                failed = True
+                windows.failed = windows.failed or recent
                 continue
             if recent:
                 windows.add(judge_windows(system, updates, document))
-            for app, progress in zip(apps, products, strict=True):
-                progress.add(
-                    judge_document(app, system, updates, document, self._related)
-                )
-            office_cves |= find_office_cves(document)
+            for judge in judges:
+                judge.add(document)
+            located.update(item["CVE"] for item in document["Vulnerability"])
+
         groups = []
-        for app, progress in zip(apps, products, strict=True):
-            if app.office:
-                findings = self._judge_office(app.office, system, office_cves)
-            else:
-                findings = [
-                    self._finding(app.name, app.version, result, MSRC)
-                    for result in progress.results.values()
-                ]
-            if progress.failed:
-                findings.append(_check(app.name, app.version, _FAILED))
+        for app, judge in zip(apps, judges, strict=True):
+            results, reason = judge.finish()
+            if app.is_office and releases is None:
+                results, reason = [], "Office의 수정 빌드를 받지 못함"
+            source = OFFICE if app.is_office else MSRC
+            findings = [self._finding(app, result, source) for result in results]
+            findings += [
+                _check(app.name, app.version, text, *notices)
+                for text, notices in self._unlocated(app, located, failed)
+            ]
+            for text in filter(None, (reason, _FAILED if failed else "")):
+                findings.append(_check(app.name, app.version, text))
             if doubt and all(f.verdict is Verdict.NOT_AFFECTED for f in findings):
                 findings.append(_check(app.name, app.version, doubt))
             groups.append((f"{app.name} {app.version}".strip(), findings))
         groups.append(
             (f"Windows {system.build}", self._finish_windows(system, windows))
         )
+        self._warn_unlocated(located, failed)
         return groups
 
-    def _documents(self, oldest: date) -> Iterable[dict[str, Any] | None]:
-        """공지 기간의 월간 문서를 새것부터 하나씩 돌려준다.
+    def _fetch_office(self, needed: bool) -> list[OfficeRelease] | None:
+        """Office 업데이트 페이지를 읽는다. 읽지 못했으면 ``None``이다."""
+        if not needed:
+            return []
+        try:
+            return fetch_office_releases(self._fetcher)
+        except FeedError as error:
+            self._warn(f"Office 업데이트 페이지를 읽지 못했습니다: {error}")
+            return None
+
+    def _documents(self, oldest: date) -> Iterable[tuple[bool, dict[str, Any] | None]]:
+        """공지 기간의 월간 문서를 새것부터, 최근 두 달 것인지와 함께 돌려준다.
 
         문서 하나가 30MB를 넘으므로 한꺼번에 들고 있지 않는다. 받지 못한 문서는
         ``None``이다.
         """
         try:
-            names = fetch_month_names(self._fetcher)
+            months = fetch_month_names(self._fetcher)
         except FeedError as error:
             self._warn(f"Microsoft 월간 자료의 목록을 받지 못했습니다: {error}")
-            yield None
+            yield True, None
             return
-        for index, (name, start) in enumerate(names):
-            # 공지 시작일이 든 달까지 본다. .NET Framework처럼 업데이트가 드문 제품은
-            # 최근 두 달에 없는 경우가 많다.
-            if index >= _WINDOWS_MONTHS and start < oldest - timedelta(days=31):
+        regular = [month.start for month in months if not month.early]
+        recent_start = regular[:_WINDOWS_MONTHS][-1]
+        # 공지 시작일이 든 달까지 본다. .NET Framework처럼 업데이트가 드문 제품은 최근
+        # 두 달에 없는 경우가 많다.
+        limit = min(recent_start, oldest.replace(day=1))
+        for month in months:
+            if month.start < limit:
                 return
-            try:
-                recent = index < _WINDOWS_MONTHS
-                document = fetch_month(self._fetcher, name, recent=recent)
-            except FeedError as error:
-                self._warn(f"Microsoft {name} 자료를 받지 못했습니다: {error}")
-                document = None
-            yield document
+            recent = month.start >= recent_start
+            yield recent and not month.early, self._fetch(month, recent)
 
-    def _judge_office(
-        self, office: Component, system: WindowsInfo, affected: set[str]
-    ) -> list[Finding]:
-        def check(reason: str) -> list[Finding]:
-            return [_check(OFFICE_NAME, office.version, reason)]
-
+    def _fetch(self, month: Month, recent: bool) -> dict[str, Any] | None:
         try:
-            releases = fetch_office_releases(self._fetcher)
+            return fetch_month(self._fetcher, month.name, recent=recent)
         except FeedError as error:
-            self._warn(f"Office 업데이트 페이지를 읽지 못했습니다: {error}")
-            return check("Office의 수정 빌드를 받지 못함")
-        results = judge_office(office, system, releases, affected, self._related)
-        if results is None:
-            return check("이 Office의 종류나 업데이트 채널은 비교하지 못함")
-        return [
-            self._finding(OFFICE_NAME, office.version, result, OFFICE)
-            for result in results
-        ]
+            self._warn(f"Microsoft {month.name} 자료를 받지 못했습니다: {error}")
+            return None
 
-    def _finish_windows(self, info: WindowsInfo, progress: _Progress) -> list[Finding]:
+    def _unlocated(
+        self, app: MicrosoftApp, located: set[str], failed: bool
+    ) -> list[tuple[str, list[Notice]]]:
+        """이 제품의 공지인데 월간 자료에서 찾지 못한 것을 모은다.
+
+        월간 자료를 받지 못했으면 이미 알렸으므로 빼고, 번호가 없는 공지만 모은다.
+        """
+        missing, unnumbered = [], []
+        for notice in self._notices:
+            cves = _product_cves(app, notice)
+            if cves is None:
+                continue
+            if not cves:
+                unnumbered.append(notice)
+            elif not failed and not cves <= located:
+                missing.append(notice)
+        reasons = (
+            ("공지에 나온 취약점을 Microsoft 자료에서 찾지 못함", missing),
+            ("취약점 번호가 없는 공지에 제품 이름이 있음", unnumbered),
+        )
+        return [(reason, notices) for reason, notices in reasons if notices]
+
+    def _warn_unlocated(self, located: set[str], failed: bool) -> None:
+        """제품 이름이 없는 Microsoft 공지에서 찾지 못한 취약점을 알린다."""
+        missing = {
+            cve
+            for notice in self._notices
+            if not notice.rows and _is_microsoft(notice.title)
+            for cve in notice.cves
+            if cve not in located
+        }
+        if missing and not failed:
+            names = ", ".join(sorted(missing)[:5]) + (" 등" if len(missing) > 5 else "")
+            self._warn(
+                f"Microsoft 공지의 취약점 {len(missing)}건을 Microsoft 자료에서 찾지 못해 "
+                f"비교하지 못했습니다: {names}"
+            )
+
+    def _finish_windows(
+        self, info: WindowsInfo, progress: "_WindowsProgress"
+    ) -> list[Finding]:
         name = msrc_product_name(info) or info.product_name
+        app = MicrosoftApp(name, info.build, "")
         if progress.failed:
             return [_check(name, info.build, "Microsoft 자료를 받지 못함")]
-        if progress.absent == _WINDOWS_MONTHS:
+        if not progress.found:
             reason = "Microsoft 자료에 없는 Windows 버전. 지원이 끝났을 수 있음"
             return [_check(name, info.build, reason)]
         if progress.absent:
             self._warn(
                 "Microsoft 월간 자료 일부에 이 Windows가 없어 나머지만 비교했습니다."
             )
-        found = [
-            self._finding(name, info.build, result, MSRC)
-            for result in progress.results.values()
-        ]
+        found = [self._finding(app, item, MSRC) for item in progress.results.values()]
         return found or [_check(name, info.build, "비교할 취약점 자료를 찾지 못함")]
 
     def _finding(
-        self, product: str, installed: str, result: MicrosoftResult, source: str
+        self, app: MicrosoftApp, result: MicrosoftResult, source: str
     ) -> Finding:
         outcome = result.outcome
         page = OFFICE_PAGE if source == OFFICE else _MSRC_PAGE + result.cve
         evidence = [Evidence(source, outcome.reason, page, outcome)]
         verdict, reason = combine(evidence)
         return Finding(
-            product=product,
-            installed=installed,
+            product=app.name,
+            installed=app.version,
             cve=result.cve,
             verdict=verdict,
             reason=reason,
@@ -209,8 +234,51 @@ class MicrosoftScan:
         )
 
 
-_FAILED = "Microsoft 자료 일부를 받지 못해 빠진 취약점이 있을 수 있음 (위의 경고 참고)"
+class _WindowsProgress:
+    """Windows를 최근 문서와 비교한 결과."""
+
+    def __init__(self) -> None:
+        self.results: dict[str, MicrosoftResult] = {}
+        self.failed = self.found = self.absent = False
+
+    def add(self, results: Iterable[MicrosoftResult] | None) -> None:
+        """새 문서부터 차례로 부른다. 같은 취약점은 새 문서의 값을 쓴다."""
+        if results is None:
+            self.absent = True
+            return
+        self.found = True
+        for result in results:
+            self.results.setdefault(result.cve, result)
 
 
-def _check(product: str, installed: str, reason: str) -> Finding:
-    return Finding(product, installed or "알 수 없음", "", Verdict.CHECK, reason, ())
+def _product_cves(app: MicrosoftApp, notice: Notice) -> set[str] | None:
+    """공지에서 이 제품의 취약점을 찾는다. 이 제품의 공지가 아니면 ``None``이다."""
+
+    def mentioned(text: str) -> bool:
+        # "MS Edge"나, Microsoft 공지의 표에 이름만 적힌 "Edge"도 같은 제품이다.
+        text = re.sub(r"\bMS\b", "Microsoft", text, flags=re.ASCII)
+        return re.search(app.keyword, text, re.IGNORECASE | re.ASCII) is not None
+
+    maker = "Microsoft " if _is_microsoft(notice.title) else ""
+    rows = [
+        row
+        for row in notice.rows
+        if mentioned(row.product) or mentioned(maker + row.product)
+    ]
+    if rows:
+        return {cve for row in rows for cve in row.cves or notice.cves}
+    if mentioned(notice.title):
+        return set(notice.cves)
+    # 본문에만 있는 이름은 번호가 없으면 일반적인 안내일 수 있다.
+    if notice.cves and mentioned(f"{notice.unread}\n{notice.text}"):
+        return set(notice.cves)
+    return None
+
+
+def _is_microsoft(title: str) -> bool:
+    return re.search(r"Microsoft|\bMS\b", title, re.ASCII) is not None
+
+
+def _check(product: str, installed: str, reason: str, *notices: Notice) -> Finding:
+    installed = installed or "알 수 없음"
+    return Finding(product, installed, "", Verdict.CHECK, reason, (), notices)

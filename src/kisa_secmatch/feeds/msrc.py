@@ -2,19 +2,31 @@
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
 from kisa_secmatch.feeds.http import DAY, FeedError, Fetcher
 
 _API = "https://api.msrc.microsoft.com/cvrf/v3.0"
+# 월간 문서는 "2026-Dec", 그 전에 먼저 공개하는 문서는 "Dec-2026"이다.
 _MONTHLY = re.compile(r"(\d{4})-([A-Z][a-z]{2})")
+_EARLY = re.compile(r"([A-Z][a-z]{2})-(\d{4})")
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 _ACCEPT = "application/json"
 
 
-def fetch_month_names(fetcher: Fetcher) -> list[tuple[str, date]]:
-    """월간 문서의 이름과 그달의 첫날을 새것부터 돌려준다."""
+@dataclass(frozen=True)
+class Month:
+    """월간 문서의 이름과 그달의 첫날."""
+
+    name: str
+    start: date
+    early: bool = False
+
+
+def fetch_month_names(fetcher: Fetcher) -> list[Month]:
+    """월간 문서의 이름을 새것부터 돌려준다."""
     return fetcher.get(
         f"{_API}/updates", max_age=DAY / 2, parse=_parse_months, accept=_ACCEPT
     )
@@ -33,16 +45,23 @@ def fetch_month(fetcher: Fetcher, name: str, *, recent: bool) -> dict[str, Any]:
     )
 
 
-def _parse_months(body: bytes) -> list[tuple[str, date]]:
+def _parse_months(body: bytes) -> list[Month]:
     months = []
     for item in json.loads(body)["value"]:
-        match = _MONTHLY.fullmatch(item["ID"])
-        if match and match.group(2) in _MONTHS:
-            month = _MONTHS.index(match.group(2)) + 1
-            months.append((item["ID"], date(int(match.group(1)), month, 1)))
-    if not months:
+        name = item["ID"]
+        regular, early = _MONTHLY.fullmatch(name), _EARLY.fullmatch(name)
+        if regular:
+            year, word = regular.groups()
+        elif early:
+            word, year = early.groups()
+        else:
+            continue
+        if word in _MONTHS:
+            start = date(int(year), _MONTHS.index(word) + 1, 1)
+            months.append(Month(name, start, early is not None))
+    if all(month.early for month in months):
         raise FeedError("Microsoft 월간 문서 목록이 비어 있습니다.")
-    return sorted(months, key=lambda item: item[1], reverse=True)
+    return sorted(months, key=lambda item: (item.start, not item.early), reverse=True)
 
 
 def parse_document(body: bytes) -> dict[str, Any]:

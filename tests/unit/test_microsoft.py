@@ -15,8 +15,8 @@ import pytest
 from kisa_secmatch.feeds.http import FeedError, Fetcher
 from kisa_secmatch.feeds.office import parse_office_page
 from kisa_secmatch.inventory import App, Component, Inventory, WindowsInfo
-from kisa_secmatch.judge.microsoft import compare_builds, find_apps
-from kisa_secmatch.models import Finding, Notice, Status, Verdict
+from kisa_secmatch.judge.microsoft import find_apps
+from kisa_secmatch.models import Finding, Notice, NoticeRow, Verdict
 from kisa_secmatch.scan_microsoft import MicrosoftScan
 from kisa_secmatch.store import Store
 
@@ -25,6 +25,7 @@ OLD_PC = WindowsInfo("22H2", "19045.6000", "Client", "AMD64", "Windows 10 Pro")
 SERVER = WindowsInfo(
     "21H2", "20348.5000", "Server", "AMD64", "Windows Server 2022 Standard"
 )
+UNNAMED = WindowsInfo("", "17763.5000", "Client", "AMD64", "Windows 10 Enterprise LTSC")
 CORE = WindowsInfo(
     "21H2", "20348.5000", "Server Core", "AMD64", "Windows Server 2022 Standard"
 )
@@ -146,6 +147,8 @@ def judge(
     system: WindowsInfo = PC,
     updates: frozenset[str] = frozenset(),
     cves: tuple[str, ...] = (CVE, OTHER),
+    notices: tuple[Notice, ...] = (),
+    oldest: date = date(2026, 9, 18),
     doubt: str = "",
 ) -> "Judged":
     """Windows를 뺀 제품의 판정을 돌려준다."""
@@ -154,18 +157,20 @@ def judge(
     inventory = Inventory(
         "PC", "2026-12-16T00:00:00Z", system, apps, (), updates, (), components
     )
-    notice = Notice("1", "공지", "https://example.org", "2026-12-09", cves)
+    notices = notices or (notice("정기 보안 공지", *cves),)
     warnings: list[str] = []
     store = Store(tmp_path / "feeds.db")
     with Fetcher(store, delay=0, transport=httpx.MockTransport(site)) as fetcher:
-        scan = MicrosoftScan(
-            fetcher, warnings.append, dict.fromkeys(cves, [notice]), {CVE}
-        )
+        scan = MicrosoftScan(fetcher, warnings.append, notices, {CVE})
         found, _ = find_apps(inventory)
-        groups = scan.run(system, updates, found, date(2026, 9, 18), doubt=doubt)
+        groups = scan.run(system, updates, found, oldest, doubt=doubt)
     store.close()
     assert groups[-1][0].startswith("Windows ")
     return Judged(dict(groups[:-1]), warnings, groups[-1][1])
+
+
+def notice(title: str, *cves: str, **values: Any) -> Notice:
+    return Notice(title, title, "https://example.org", "2026-12-09", cves, **values)
 
 
 def brief(findings: list[Finding]) -> list[tuple[str, Verdict, str]]:
@@ -202,42 +207,89 @@ def test_find_apps_uses_exact_names() -> None:
         "Windows Subsystem for Linux",
         "OneDrive",
         "Microsoft 365 앱",
-        ".NET Framework",
+        ".NET Framework 4.8.1",
     }
 
 
-# 버전 비교
+# Edge. 자료에는 안정 버전과 연장 지원 버전의 수정이 구분 없이 적혀 있다.
+
+
+def edge_site() -> Site:
+    """158이 안정 버전, 156이 연장 지원 버전일 때의 문서를 만든다."""
+    november = document(("CVE-2026-0011", EDGE, "156.0.4314.98"))
+    december = document(
+        (CVE, EDGE, "156.0.4314.127"),
+        (CVE, EDGE, "158.0.4370.61"),
+        (OTHER, EDGE, "156.0.4314.127"),
+        ("CVE-2026-0012", EDGE, "156.0.4314.140"),
+        ("CVE-2026-0012", EDGE, "159.0.4402.55"),
+    )
+    return Site(**{"2026_Dec": december, "2026_Nov": november})
 
 
 @pytest.mark.parametrize(
-    ("installed", "expected", "fixed"),
+    ("installed", "both", "extended_only"),
     [
-        ("158.0.4370.61", Status.NOT_AFFECTED, "158.0.4370.61"),
-        ("159.0.1.1", Status.NOT_AFFECTED, "158.0.4370.61"),
-        ("158.0.4370.60", Status.AFFECTED, "158.0.4370.61"),
-        # 연장 지원 버전은 같은 계열의 수정 버전과 비교한다.
-        ("156.0.4314.140", Status.NOT_AFFECTED, "156.0.4314.140"),
-        ("156.0.4314.139", Status.AFFECTED, "156.0.4314.140"),
-        # 사이에 있는 157은 연장 지원 버전의 수정보다 높아도 취약하다.
-        ("157.0.9999.9", Status.AFFECTED, "158.0.4370.61"),
-        ("155.0.9999.9", Status.AFFECTED, "158.0.4370.61"),
-        ("", Status.UNKNOWN, None),
-        ("알 수 없음", Status.UNKNOWN, None),
+        ("159.0.4402.55", Verdict.NOT_AFFECTED, Verdict.NOT_AFFECTED),
+        ("159.0.4402.40", Verdict.NOT_AFFECTED, Verdict.CHECK),
+        ("158.0.4370.61", Verdict.NOT_AFFECTED, Verdict.CHECK),
+        ("158.0.4370.60", Verdict.AFFECTED, Verdict.CHECK),
+        # 연장 지원 버전의 수정보다 높아도 안정 버전 157은 고쳐지지 않았다.
+        ("157.0.9999.9", Verdict.AFFECTED, Verdict.CHECK),
+        ("156.0.4314.127", Verdict.NOT_AFFECTED, Verdict.NOT_AFFECTED),
+        ("156.0.4314.126", Verdict.AFFECTED, Verdict.AFFECTED),
+        ("155.0.9999.9", Verdict.AFFECTED, Verdict.AFFECTED),
+        ("", Verdict.CHECK, Verdict.CHECK),
+        ("알 수 없음", Verdict.CHECK, Verdict.CHECK),
     ],
 )
-def test_builds_are_compared_within_branch(
-    installed: str, expected: Status, fixed: str | None
+def test_edge_channels_are_not_mixed(
+    tmp_path: Path, installed: str, both: Verdict, extended_only: Verdict
 ) -> None:
-    fixes = ["156.0.4314.140", "158.0.4370.61"]
-    for order in (fixes, fixes[::-1]):
-        outcome = compare_builds(installed, order, 1)
-        assert outcome.status is expected
-        assert (str(outcome.fixed) if outcome.fixed else None) == fixed
+    groups = judge(tmp_path, edge_site(), app("Microsoft Edge", installed))
+    found = {item.cve: item.verdict for item in groups["Microsoft Edge"]}
+    assert found == {CVE: both, OTHER: extended_only}
 
 
-@pytest.mark.parametrize("fixes", [[], ["https://aka.ms/x"], ["1.0", "latest"]])
-def test_unreadable_fix_is_unknown(fixes: list[str]) -> None:
-    assert compare_builds("2.0", fixes, 1).status is Status.UNKNOWN
+@pytest.mark.parametrize(
+    ("installed", "expected"),
+    [
+        # 연장 지원 버전의 최신 빌드. 안정 버전의 수정만 적힌 취약점은 알 수 없다.
+        ("156.0.4314.140", Verdict.CHECK),
+        ("156.0.4314.139", Verdict.AFFECTED),
+        ("157.0.4341.99", Verdict.AFFECTED),
+    ],
+)
+def test_newest_extended_edge_needs_check(
+    tmp_path: Path, installed: str, expected: Verdict
+) -> None:
+    site = edge_site()
+    site.months["2026-Nov"] = document((CVE, EDGE, "157.0.5000.1"))
+    site.months["2026-Dec"] = document(
+        ("CVE-2026-0012", EDGE, "156.0.4314.140"),
+        ("CVE-2026-0012", EDGE, "159.0.4402.55"),
+        ("CVE-2026-0013", EDGE, "156.0.4314.98"),
+    )
+    groups = judge(tmp_path, site, app("Microsoft Edge", installed), cves=(CVE,))
+    assert [item.verdict for item in groups["Microsoft Edge"]] == [expected]
+
+
+def test_old_stable_fix_is_enough_without_extended_release(tmp_path: Path) -> None:
+    site = Site(
+        **{
+            "2026_Dec": document(("CVE-2026-0012", EDGE, "159.0.1.9")),
+            "2026_Nov": document((CVE, EDGE, "157.0.1.1"), (OTHER, EDGE, "158.0.9.9")),
+        }
+    )
+    groups = judge(tmp_path, site, app("Microsoft Edge", "158.0.1.1"), cves=(CVE,))
+    assert brief(groups["Microsoft Edge"])[0][1] is Verdict.NOT_AFFECTED
+
+
+@pytest.mark.parametrize("build", ["https://aka.ms/x", "latest"])
+def test_unreadable_fix_needs_check(tmp_path: Path, build: str) -> None:
+    site = Site(**{"2026_Dec": document((CVE, EDGE, "1.0"), (CVE, EDGE, build))})
+    groups = judge(tmp_path, site, app("Microsoft Edge", "999.0"))
+    assert [item.verdict for item in groups["Microsoft Edge"]] == [Verdict.CHECK]
 
 
 # 월간 자료
@@ -289,6 +341,16 @@ def test_product_is_compared_with_monthly_data(
         assert finding.notices and finding.exploited
 
 
+def test_highest_of_several_fixes_is_needed(tmp_path: Path) -> None:
+    code = "Visual Studio Code"
+    for fixes in (("1.145.3", "1.149.1"), ("1.149.1", "1.145.3")):
+        site = Site(**{"2026_Dec": document(*((CVE, code, fix) for fix in fixes))})
+        groups = judge(
+            tmp_path / fixes[0], site, app(f"Microsoft {code}", "1.146.0"), NET4
+        )
+        assert brief(groups[code]) == [(CVE, Verdict.AFFECTED, "1.149.1")]
+
+
 def test_only_kisa_vulnerabilities_are_compared(tmp_path: Path) -> None:
     site = Site(**{"2026_Dec": document((CVE, EDGE, "159.0"), (OTHER, EDGE, "159.0"))})
     groups = judge(tmp_path, site, app("Microsoft Edge", "158.0"), cves=(OTHER,))
@@ -313,7 +375,8 @@ def test_whole_notice_period_is_compared(tmp_path: Path) -> None:
             "2026_Aug": None,
         }
     )
-    groups = judge(tmp_path, site, app("Windows Subsystem for Linux", "3.0.0"))
+    wsl_app = app("Windows Subsystem for Linux", "3.0.0")
+    groups = judge(tmp_path, site, wsl_app, NET4)
     found = groups["Windows Subsystem for Linux 3.0.0"]
     assert {item.cve for item in found} == {CVE, OTHER}
     assert "2026-Aug" not in site.requests
@@ -330,7 +393,7 @@ def test_missing_month_is_not_safe(tmp_path: Path, month: str) -> None:
     assert groups.warnings
     for title in (
         "Microsoft Edge 159.0",
-        ".NET Framework 4.8.9300.0",
+        ".NET Framework 4.8.1 4.8.9300.0",
         "Microsoft 365 앱 16.0.20625.20206",
     ):
         assert Verdict.CHECK in {item.verdict for item in groups[title]}
@@ -362,54 +425,81 @@ def test_unread_notice_is_not_safe(tmp_path: Path) -> None:
     site = Site(**{"2026_Dec": document((CVE, EDGE, "158.0"))})
     edge = app("Microsoft Edge", "159.0")
     groups = judge(tmp_path, site, edge, NET4, doubt="공지를 읽지 못함")
-    for title in ("Microsoft Edge 159.0", ".NET Framework 4.8.9300.0"):
+    for title in ("Microsoft Edge 159.0", ".NET Framework 4.8.1 4.8.9300.0"):
         assert groups[title][-1].reason == "공지를 읽지 못함"
 
 
 # .NET Framework
 
+PATCHED4 = Component("net4", "4.8.9366.0", "533325", "")
+PATCHED35 = Component("net35", "2.0.50727.9192", "", "")
+NET_FIX = "2.0.50727.9192 AND 3.0.30729.9171 AND 4.8.9366.0"
 
+
+def net_verdicts(found: Judged) -> dict[str, list[Verdict]]:
+    return {
+        title.rsplit(" ", 1)[0]: [item.verdict for item in findings]
+        for title, findings in found.groups.items()
+    }
+
+
+@pytest.mark.parametrize("separator", [" AND ", " & "])
 @pytest.mark.parametrize(
-    ("parts", "expected"),
+    ("net4", "net35", "expected"),
     [
-        ([Component("net4", "4.8.9366.0", "533325", "")], Verdict.NOT_AFFECTED),
-        ([NET4], Verdict.AFFECTED),
-        # 4.x만 고쳐진 경우
-        (
-            [Component("net4", "4.8.9366.0", "533325", ""), NET35],
-            Verdict.AFFECTED,
-        ),
-        (
-            [
-                Component("net4", "4.8.9366.0", "533325", ""),
-                Component("net35", "2.0.50727.9192", "", ""),
-            ],
-            Verdict.NOT_AFFECTED,
-        ),
-        # 3.5만 고쳐진 경우
-        ([NET4, Component("net35", "2.0.50727.9192", "", "")], Verdict.AFFECTED),
-        # 버전을 읽지 못한 경우
-        ([], Verdict.CHECK),
-        ([Component("net4", "4.8.9999.0", "", "")], Verdict.CHECK),
-        ([Component("net4", "4.8.9999.0", "1", "")], Verdict.CHECK),
-        ([NET35], Verdict.CHECK),
+        (PATCHED4, PATCHED35, (Verdict.NOT_AFFECTED, Verdict.NOT_AFFECTED)),
+        (NET4, PATCHED35, (Verdict.AFFECTED, Verdict.NOT_AFFECTED)),
+        (PATCHED4, NET35, (Verdict.NOT_AFFECTED, Verdict.AFFECTED)),
     ],
 )
-def test_net_framework_compares_installed_parts(
-    tmp_path: Path, parts: list[Component], expected: Verdict
+def test_net_framework_parts_are_judged_separately(
+    tmp_path: Path,
+    separator: str,
+    net4: Component,
+    net35: Component,
+    expected: tuple[Verdict, Verdict],
 ) -> None:
-    fixed = "2.0.50727.9192 AND 3.0.30729.9171 AND 4.8.9366.0"
+    fixed = NET_FIX.replace(" AND ", separator)
     site = Site(**{"2026_Dec": document((CVE, NET, fixed))})
-    groups = judge(tmp_path, site, *parts)
-    assert [item.verdict for item in groups[".NET Framework"]] == [expected]
+    found = net_verdicts(judge(tmp_path, site, net4, net35))
+    assert found == {
+        ".NET Framework 4.8.1": [expected[0]],
+        ".NET Framework 3.5": [expected[1]],
+    }
 
 
-def test_net_framework_update_number_is_enough(tmp_path: Path) -> None:
-    site = Site(**{"2026_Dec": document((CVE, NET, "4.8.9366.0"))})
-    groups = judge(tmp_path, site, NET4, updates=frozenset({"KB5137282"}))
-    (finding,) = groups[".NET Framework 4.8.9300.0"]
-    assert finding.verdict is Verdict.NOT_AFFECTED
-    (finding,) = judge(tmp_path, site, NET4)[".NET Framework 4.8.9300.0"]
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [],
+        [Component("net4", "", "", "")],
+        [Component("net4", "4.8.9999.0", "", "")],
+        [Component("net4", "4.8.9999.0", "1", "")],
+        [PATCHED4, Component("net35", "", "", "")],
+        [PATCHED35],
+    ],
+)
+def test_unread_net_framework_is_not_safe(
+    tmp_path: Path, parts: list[Component]
+) -> None:
+    # 관련된 취약점이 자료에 없어도 버전을 모른다고 알려야 한다.
+    for fixes in ([], [(CVE, NET, NET_FIX)]):
+        site = Site(**{"2026_Dec": document(*fixes)})
+        groups = judge(tmp_path / str(len(fixes)), site, *parts).groups.values()
+        reasons = [item.reason for found in groups for item in found]
+        assert any("버전을 읽지 못함" in reason for reason in reasons)
+
+
+def test_installed_update_with_old_files_needs_check(tmp_path: Path) -> None:
+    # 업데이트를 설치한 뒤 3.5 기능을 켜면 파일은 예전 버전이다.
+    site = Site(**{"2026_Dec": document((CVE, NET, NET_FIX))})
+    groups = judge(tmp_path, site, PATCHED4, NET35, updates=frozenset({"KB5137282"}))
+    assert [item.verdict for item in groups[".NET Framework 3.5"]] == [Verdict.CHECK]
+    assert [item.verdict for item in groups[".NET Framework 4.8.1"]] == [
+        Verdict.NOT_AFFECTED
+    ]
+    groups = judge(tmp_path, site, NET4)
+    (finding,) = groups[".NET Framework 4.8.1"]
     assert finding.fix == "4.8.9366.0 KB5137282"
 
 
@@ -417,10 +507,18 @@ def test_net_framework_update_number_is_enough(tmp_path: Path) -> None:
     ("system", "release", "name", "expected"),
     [
         (PC, "533325", "4.8.1 on Windows 11 version 24H2", True),
+        # 달마다 이름을 다르게 적는다.
+        (PC, "533325", "4.8.1 on Windows 11 Version 24H2 for x64-based Systems", True),
         (PC, "533325", "3.5 AND 4.8.1 on Windows 11 version 25H2", False),
         (PC, "528449", "4.8.1 on Windows 11 version 24H2", False),
         (PC, "533325", "3.5 on Windows 11 version 24H2", False),
         (OLD_PC, "528372", "3.5 AND 4.8 on Windows 10 version 22H2", True),
+        (
+            OLD_PC,
+            "528372",
+            "3.5 AND 4.8 on Windows 10 Version 22H2 for 32-bit Systems",
+            True,
+        ),
         (SERVER, "528449", "3.5 AND 4.8 on Windows Server 2022", True),
         (
             SERVER,
@@ -436,6 +534,8 @@ def test_net_framework_update_number_is_enough(tmp_path: Path) -> None:
             True,
         ),
         (SERVER, "528449", "3.5 AND 4.8 on Windows Server 2019", False),
+        # 이름에 버전이 없는 Windows
+        (UNNAMED, "528449", "3.5 AND 4.8 on Windows 10 version 1809", False),
     ],
 )
 def test_net_framework_uses_data_of_this_windows(
@@ -445,21 +545,163 @@ def test_net_framework_uses_data_of_this_windows(
         **{"2026_Dec": document((CVE, f"Microsoft .NET Framework {name}", "4.9.1.0"))}
     )
     part = Component("net4", "4.8.1.0", release, "")
-    found = judge(tmp_path, site, part, system=system)[".NET Framework 4.8.1.0"]
-    assert [item.verdict for item in found] == [Verdict.AFFECTED] * expected
+    (found,) = judge(tmp_path, site, part, system=system).groups.values()
+    if expected:
+        assert [(item.cve, item.verdict) for item in found] == [(CVE, Verdict.AFFECTED)]
+    else:
+        assert [(item.cve, item.verdict) for item in found] == [("", Verdict.CHECK)]
+        assert "항목이 없음" in found[0].reason
 
 
-def test_separate_fixes_for_both_parts_need_both(tmp_path: Path) -> None:
+def test_net_framework_without_fix_needs_check(tmp_path: Path) -> None:
+    site = Site(**{"2026_Dec": document((CVE, NET, None))})
+    assert brief(judge(tmp_path, site, PATCHED4)[".NET"]) == [(CVE, Verdict.CHECK, "")]
+
+
+def test_net_framework_35_can_have_own_update(tmp_path: Path) -> None:
+    # Windows 11 26H1에는 3.5와 4.8.1의 업데이트가 따로 있다.
+    place = "on Windows 11 version 24H2"
+    fixes = (
+        (CVE, f"Microsoft .NET Framework 4.8.1 {place}", "4.8.9366.0"),
+        (CVE, f"Microsoft .NET Framework 3.5 {place}", "2.0.50727.9192"),
+    )
+    site = Site(**{"2026_Dec": document(*fixes)})
+    found = net_verdicts(judge(tmp_path, site, PATCHED4, NET35))
+    assert found[".NET Framework 4.8.1"] == [Verdict.NOT_AFFECTED]
+    assert found[".NET Framework 3.5"] == [Verdict.AFFECTED]
+
+
+def test_every_matching_update_is_needed(tmp_path: Path) -> None:
     place = "on Windows 11 version 24H2"
     fixes = (
         (CVE, f"Microsoft .NET Framework 4.8.1 {place}", "4.8.9300.0"),
-        (CVE, f"Microsoft .NET Framework 3.5 {place}", "2.0.50727.9192"),
+        (CVE, f"Microsoft .NET Framework 4.8.1 {place} for x64-based Systems", "4.9"),
     )
     for order in (fixes, fixes[::-1]):
         site = Site(**{"2026_Dec": document(*order)})
-        groups = judge(tmp_path / order[0][2], site, NET4, NET35)
-        found = groups[".NET Framework"]
-        assert [item.verdict for item in found] == [Verdict.AFFECTED]
+        found = net_verdicts(judge(tmp_path / order[0][2], site, NET4))
+        assert found == {".NET Framework 4.8.1": [Verdict.AFFECTED]}
+
+
+def test_net_framework_35_ignores_other_combination(tmp_path: Path) -> None:
+    # Server 2022에는 4.8과 4.8.1의 업데이트가 따로 있다.
+    place = "on Windows Server 2022"
+    fixes = (
+        (CVE, f"Microsoft .NET Framework 3.5 AND 4.8 {place}", "2.0.1.1 AND 4.8.1.1"),
+        (CVE, f"Microsoft .NET Framework 3.5 AND 4.8.1 {place}", "2.0.1.9 AND 4.8.9.9"),
+    )
+    parts = (
+        Component("net4", "4.8.1.1", "528449", ""),
+        Component("net35", "2.0.1.1", "", ""),
+    )
+    for order in (fixes, fixes[::-1]):
+        site = Site(**{"2026_Dec": document(*order)})
+        found = net_verdicts(judge(tmp_path / order[0][2], site, *parts, system=SERVER))
+        assert found == {
+            ".NET Framework 4.8": [Verdict.NOT_AFFECTED],
+            ".NET Framework 3.5": [Verdict.NOT_AFFECTED],
+        }
+
+
+def test_month_without_net_framework_is_not_a_problem(tmp_path: Path) -> None:
+    site = Site(**{"2026_Dec": document(), "2026_Nov": document()})
+    assert not judge(tmp_path, site, NET4)[".NET Framework"]
+
+
+# 공지의 취약점을 월간 자료에서 찾지 못한 경우
+
+
+def row(product: str, *cves: str) -> NoticeRow:
+    return NoticeRow(cves, product, "159.0 미만", "159.0")
+
+
+@pytest.mark.parametrize(
+    ("listed", "expected"),
+    [
+        (notice("Microsoft 제품 권고", OTHER, rows=(row("Microsoft Edge", OTHER),)), 1),
+        (notice("MS 제품 권고", OTHER, rows=(row("Edge"),)), 1),
+        (notice("Microsoft Edge 업데이트 권고", OTHER), 1),
+        (notice("MS 정기 업데이트 권고", OTHER, unread="MS Edge"), 1),
+        (notice("Microsoft Edge 업데이트 권고"), 1),
+        (notice("Microsoft 제품 권고", rows=(row("Edge (Chromium 기반)"),)), 1),
+        # 자료에 있는 취약점
+        (notice("Microsoft Edge 업데이트 권고", CVE), 0),
+        # 다른 제품
+        (notice("OpenSSH 권고", OTHER, rows=(row("Alpine Linux edge"),)), 0),
+        (
+            notice(
+                "Microsoft 제품 권고",
+                CVE,
+                OTHER,
+                rows=(row("Edge", CVE), row("Exchange", OTHER)),
+            ),
+            0,
+        ),
+        (notice("Cisco 제품 권고", OTHER, rows=(row("Edge Router", OTHER),)), 0),
+        # 번호 없이 본문에서만 언급한 일반적인 안내
+        (notice("보안 점검 권고", text="Microsoft Edge를 최신으로 유지"), 0),
+    ],
+)
+def test_notice_missing_from_data_needs_check(
+    tmp_path: Path, listed: Notice, expected: int
+) -> None:
+    site = Site(**{"2026_Dec": document((CVE, EDGE, "158.0"))})
+    edge = app("Microsoft Edge", "159.0")
+    groups = judge(tmp_path, site, edge, notices=(listed,))
+    found = [item for item in groups["Microsoft Edge"] if item.verdict is Verdict.CHECK]
+    assert len(found) == expected
+    assert all(item.notices == (listed,) for item in found)
+
+
+def test_missing_vulnerability_without_product_is_reported(tmp_path: Path) -> None:
+    site = Site(**{"2026_Dec": document((CVE, EDGE, "158.0"))})
+    monthly = notice("MS 12월 정기 보안 업데이트 권고", CVE, OTHER)
+    warnings = judge(tmp_path, site, NET4, notices=(monthly,)).warnings
+    assert [OTHER in text for text in warnings] == [True]
+    for other in (
+        notice("다른 제품 보안 업데이트 권고", OTHER),
+        # 표에 다른 Microsoft 제품이라고 적혀 있다.
+        notice("Microsoft 제품 권고", OTHER, rows=(row("Exchange", OTHER),)),
+    ):
+        assert not judge(tmp_path, site, NET4, notices=(other,)).warnings
+
+
+def test_missing_month_is_not_repeated_for_notice(tmp_path: Path) -> None:
+    site = Site(**{"2026_Dec": document(), "2026_Nov": None})
+    listed = notice("Microsoft Edge 업데이트 권고", OTHER)
+    edge = app("Microsoft Edge", "159.0")
+    (finding,) = judge(tmp_path, site, edge, notices=(listed,))["Microsoft Edge"]
+    assert "받지 못해" in finding.reason
+
+
+def test_list_with_only_early_document_is_not_safe(tmp_path: Path) -> None:
+    site = Site(**{"Dec_2026": document()})
+    groups = judge(tmp_path, site, app("Microsoft Edge", "159.0"))
+    assert groups.warnings
+    assert [item.verdict for item in groups["Microsoft Edge"]] == [Verdict.CHECK]
+
+
+def test_early_document_is_used(tmp_path: Path) -> None:
+    # 정기 업데이트보다 먼저 공개한 취약점은 "Dec-2026" 문서에만 있다.
+    site = Site(
+        **{
+            "Dec_2026": document((CVE, EDGE, "159.0")),
+            "2026_Dec": document(),
+            "2026_Nov": document(),
+        }
+    )
+    groups = judge(tmp_path, site, app("Microsoft Edge", "158.0"), cves=(CVE,))
+    assert brief(groups["Microsoft Edge"])[0][1] is Verdict.AFFECTED
+    assert site.requests[-3:] == ["2026-Dec", "Dec-2026", "2026-Nov"]
+    # Windows가 없는 문서이므로 Windows의 결과에는 쓰지 않는다.
+    assert not groups.warnings
+
+
+def test_short_period_still_reads_two_months(tmp_path: Path) -> None:
+    names = ("2026_Dec", "2026_Nov", "2026_Oct")
+    site = Site(**{name: document() for name in names})
+    judge(tmp_path, site, oldest=date(2026, 12, 10))
+    assert site.requests[1:] == ["2026-Dec", "2026-Nov"]
 
 
 # Office
@@ -492,12 +734,34 @@ def test_office_uses_build_of_own_channel(
 
 
 @pytest.mark.parametrize(
+    ("build", "channel", "expected"),
+    [
+        # 채널을 바꾼 뒤 아직 업데이트하지 않으면 이전 채널의 빌드가 남아 있다.
+        ("20527.20278", CURRENT, Verdict.NOT_AFFECTED),
+        ("20527.20196", MONTHLY, Verdict.AFFECTED),
+        # 채널을 모르더라도 페이지에 있는 빌드면 그 채널로 비교한다.
+        ("20625.20206", "", Verdict.NOT_AFFECTED),
+        # 페이지에 없는 빌드는 설정된 채널로 비교한다.
+        ("20527.20290", CURRENT, Verdict.AFFECTED),
+    ],
+)
+def test_office_build_of_previous_channel(
+    tmp_path: Path, build: str, channel: str, expected: Verdict
+) -> None:
+    site = Site(**{"2026_Dec": document()})
+    groups = judge(tmp_path, site, office(build, channel), cves=(CVE,))
+    assert [item.verdict for item in groups["Microsoft 365"]] == [expected]
+
+
+@pytest.mark.parametrize(
     ("part", "system"),
     [
-        (office("20625.20206", products="ProPlus2024Volume"), PC),
-        (office("20625.20206", "5440fd1f-7ecb-4221-8110-145efaa6372f"), PC),
-        (office("20625.20206", ""), PC),
-        (office("20625.20206"), SERVER),
+        (office("20625.20210", products="ProPlus2024Volume"), PC),
+        # 최근 항목에 빌드가 없는 미리 보기 채널
+        (office("20625.20210", "b8f9b850-328d-4355-9145-c59439a0c4cf"), PC),
+        (office("20625.20210", "5440fd1f-7ecb-4221-8110-145efaa6372f"), PC),
+        (office("20625.20210", ""), PC),
+        (office("20625.20210"), SERVER),
     ],
 )
 def test_other_office_is_one_check(
@@ -505,7 +769,7 @@ def test_other_office_is_one_check(
 ) -> None:
     site = Site(**{"2026_Dec": document((CVE, OFFICE, "https://aka.ms/x"))})
     groups = judge(tmp_path, site, part, system=system)
-    found = groups["Microsoft 365 앱 16.0.20625.20206"]
+    found = groups["Microsoft 365 앱 16.0.20625.20210"]
     assert [(f.cve, f.verdict) for f in found] == [("", Verdict.CHECK)]
 
 
@@ -537,6 +801,7 @@ def test_unreadable_office_page_is_not_safe(tmp_path: Path, page: str | None) ->
     found = groups["Microsoft 365 앱 16.0.20712.1000"]
     assert [item.verdict for item in found] == [Verdict.CHECK]
     assert groups.warnings
+    assert "수정 빌드를 받지 못함" in found[0].reason
 
 
 def test_office_page_is_read_by_date() -> None:

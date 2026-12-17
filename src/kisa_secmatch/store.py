@@ -88,17 +88,19 @@ class Store:
     def _pack_old(self) -> bool:
         """압축하지 않고 저장한 예전 자료를 압축한다."""
         rows = self._db.execute(
-            "SELECT url FROM responses WHERE substr(body, 1, ?) != ?",
+            "SELECT url, fetched_at FROM responses WHERE substr(body, 1, ?) != ?",
             (len(_PACKED), _PACKED),
         ).fetchall()
         with self._db:
-            for (url,) in rows:
-                query = "SELECT body FROM responses WHERE url = ?"
-                (body,) = self._db.execute(query, (url,)).fetchone()
-                self._db.execute(
-                    "UPDATE responses SET body = ? WHERE url = ?",
-                    (_pack(bytes(body)), url),
-                )
+            for key in rows:
+                # 그사이 다른 실행이 새로 받은 자료를 옛 내용으로 덮지 않는다.
+                where = "WHERE url = ? AND fetched_at = ?"
+                query = f"SELECT body FROM responses {where}"  # noqa: S608 - 고정된 값
+                if row := self._db.execute(query, key).fetchone():
+                    self._db.execute(
+                        f"UPDATE responses SET body = ? {where}",  # noqa: S608
+                        (_pack(_unpack(bytes(row[0]))), *key),
+                    )
         return bool(rows)
 
     def close(self) -> None:
