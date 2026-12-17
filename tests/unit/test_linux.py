@@ -5,7 +5,7 @@ Grype가 오류 없이 "0건"을 돌려주는 경우에 취약한 패키지가 �
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -16,18 +16,30 @@ import pytest
 from kisa_secmatch.feeds.http import Fetcher
 from kisa_secmatch.grype import GrypeError
 from kisa_secmatch.inventory import Inventory, LinuxInfo, Package, parse_inventory
-from kisa_secmatch.judge.linux import to_sbom
-from kisa_secmatch.judge.linux_packages import Source, select
+from kisa_secmatch.judge.linux import (
+    LinuxError,
+    Mention,
+    missing_records,
+    read_records,
+    read_report,
+    to_findings,
+    to_sbom,
+)
+from kisa_secmatch.judge.linux_packages import Source, Target, select
 from kisa_secmatch.judge.package_versions import compare_deb, compare_rpm, highest
-from kisa_secmatch.models import Finding, Verdict
+from kisa_secmatch.models import Finding, Notice, Verdict
 from kisa_secmatch.report import Step, group, render
-from kisa_secmatch.scan import Result, Scanner
+from kisa_secmatch.scan import PackageJudge, Result, Scanner
 from kisa_secmatch.store import Store
 
 ROOT = Path(__file__).resolve().parents[2]
 UBUNTU = LinuxInfo("ubuntu", "24.04", "6.8.0-51-generic", "x86_64", "Ubuntu 24.04 LTS")
 DEBIAN = LinuxInfo("debian", "12", "6.1.0-28-amd64", "x86_64", "Debian 12")
 ROCKY = LinuxInfo("rocky", "9.5", "5.14.0-503.14.1.el9_5.x86_64", "x86_64", "Rocky 9.5")
+ALMA = LinuxInfo("almalinux", "8.10", "", "x86_64", "AlmaLinux 8.10")
+ORACLE = LinuxInfo("ol", "9.5", "", "x86_64", "Oracle Linux Server 9.5")
+CENTOS = LinuxInfo("centos", "9", "", "x86_64", "")
+STREAM = LinuxInfo("centos", "9", "", "x86_64", "CentOS Stream 9")
 TEAM = "Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>"
 NOBLE = "Ubuntu/noble-security/noble"
 CVE = "CVE-2026-2000"
@@ -114,21 +126,45 @@ def test_debian_source(origin: str, expected: Source) -> None:
 
 
 @pytest.mark.parametrize(
-    ("system", "vendor", "expected"),
+    ("system", "base", "vendor", "expected"),
     [
-        (ROCKY, "Rocky", Source.DISTRO),
-        (ROCKY, "Rocky Enterprise Software Foundation", Source.DISTRO),
-        (ROCKY, "Fedora Project", Source.OTHER),
-        (ROCKY, "", Source.OTHER),
-        (LinuxInfo("centos", "9", "", "", ""), "CentOS", Source.OTHER),
+        (ROCKY, ["Rocky"], "Rocky", Source.DISTRO),
+        # Rocky 9에는 두 이름이 섞여 있다.
+        (
+            ROCKY,
+            ["Rocky Enterprise Software Foundation"],
+            "Rocky",
+            Source.DISTRO,
+        ),
+        (ROCKY, ["Rocky"], "Fedora Project", Source.OTHER),
+        (ROCKY, ["Rocky"], "", Source.OTHER),
+        (ROCKY, [""], "", Source.OTHER),
+        # 이름을 따로 적어 두지 않은 배포판
+        (ORACLE, ["Oracle America"], "Oracle America", Source.UNVERIFIED),
+        (ORACLE, ["Oracle America"], "Fedora Project", Source.OTHER),
+        # AlmaLinux 8은 기본 패키지를 만든 곳이 둘이다.
+        (ALMA, ["AlmaLinux", "CloudLinux"], "AlmaLinux", Source.DISTRO),
+        (ALMA, ["AlmaLinux", "CloudLinux"], "CloudLinux", Source.DISTRO),
+        (ALMA, ["AlmaLinux", "CloudLinux"], "CentOS", Source.OTHER),
+        (ALMA, [], "AlmaLinux", Source.OTHER),
+        # 이름이 비어 있어 Stream인지 알 수 없어도 비교하지 않는다.
+        (CENTOS, ["CentOS"], "CentOS", Source.UNVERIFIED),
+        (STREAM, ["CentOS"], "CentOS", Source.UNVERIFIED),
+        (STREAM, ["CentOS"], "Fedora Project", Source.OTHER),
     ],
 )
-def test_rpm_source(system: LinuxInfo, vendor: str, expected: Source) -> None:
-    package = rpm(
-        "httpd", "0:2.4.57-5.el9", "httpd-2.4.57-5.el9.src.rpm", vendor=vendor
-    )
-    targets, _ = select(system, [package])
-    assert (targets[0].name, targets[0].source) == ("httpd", expected)
+def test_rpm_source(
+    system: LinuxInfo, base: list[str], vendor: str, expected: Source
+) -> None:
+    names = ("glibc", "basesystem")
+    packages = [
+        rpm(name, "0:1-1.el9", f"{name}-1-1.el9.src.rpm", vendor=maker)
+        for name, maker in zip(names, base, strict=False)
+    ]
+    source = "httpd-2.4.57-5.el9.src.rpm"
+    packages.append(rpm("httpd", "0:2.4.57-5.el9", source, vendor=vendor))
+    targets, _ = select(system, packages)
+    assert (targets[-1].name, targets[-1].source) == ("httpd", expected)
 
 
 # 커널
@@ -164,6 +200,24 @@ def test_rpm_source(system: LinuxInfo, vendor: str, expected: Source) -> None:
                 source="linux-signed-6.12-amd64",
             ),
             ("linux-6.12", "6.12.30-1~deb12u1"),
+        ),
+        (
+            LinuxInfo("ol", "9.5", "5.15.0-300.163.18.el9uek.x86_64", "", ""),
+            rpm(
+                "kernel-uek-core",
+                "0:5.15.0-300.163.18.el9uek",
+                "kernel-uek-5.15.0-300.163.18.el9uek.src.rpm",
+            ),
+            ("kernel-uek", "5.15.0-300.163.18.el9uek"),
+        ),
+        (
+            LinuxInfo("amzn", "2023", "6.12.25-32.101.amzn2023.x86_64", "", ""),
+            rpm(
+                "kernel6.12",
+                "0:6.12.25-32.101.amzn2023",
+                "kernel6.12-6.12.25-32.101.amzn2023.src.rpm",
+            ),
+            ("kernel6.12", "6.12.25-32.101.amzn2023"),
         ),
         (
             LinuxInfo("rocky", "9.5", "5.14.0-503.el9.x86_64+rt", "", ""),
@@ -250,18 +304,24 @@ class FakeGrype:
         self.change: Callable[[dict[str, Any]], Any] = lambda document: document
         self.alerts: list[Any] = []
         self.packages: list[dict[str, Any]] = []
+        # 취약점의 기록이 있는 자료와 조회한 취약점
+        self.records = {"ubuntu", "debian", "rhel"}
+        self.asked: list[str] = []
 
-    def __call__(self, body: bytes) -> bytes:
+    def __call__(self, body: bytes, cves: Sequence[str]) -> tuple[bytes, bytes]:
+        self.asked = list(cves)
+        records = [{"id": cve, "provider": p} for cve in cves for p in self.records]
         self.packages = json.loads(body)["artifacts"]
         matches = []
         for item in self.packages:
             metadata = item["metadata"]
             source = metadata.get("source") or metadata["sourceRpm"].rsplit("-", 2)[0]
             compare = compare_deb if item["type"] == "deb" else compare_rpm
-            if item["id"].startswith("kisa-secmatch"):
-                known = self.kernel if "kernel" in item["id"] else self.probe
-                if known:
-                    matches.append(match(item["id"], "CVE-2000-0001", "1"))
+            probe = item["id"] == "kisa-secmatch-probe"
+            kernel = source in ("linux", "kernel") and ":" in item["id"]
+            if (probe and self.probe) or (kernel and self.kernel):
+                matches.append(match(item["id"], "CVE-2000-0001", "1"))
+            if probe:
                 continue
             cve, fixed = self.affected.get(source, ("", ""))
             if cve and (not fixed or compare(item["version"], fixed) < 0):
@@ -271,7 +331,8 @@ class FakeGrype:
             "alertsByPackage": self.alerts,
             "descriptor": {"db": {"status": {"built": "2026-12-16T00:00:00Z"}}},
         }
-        return json.dumps(self.change(document)).encode()
+        result = json.dumps(self.change(document)).encode()
+        return result, json.dumps(records).encode()
 
 
 def match(key: str, cve: str, fixed: str, related: str = "") -> dict[str, Any]:
@@ -313,7 +374,7 @@ def site(request: httpx.Request) -> httpx.Response:
 
 def scan(
     tmp_path: Path,
-    grype: Callable[[bytes], bytes] | None,
+    grype: PackageJudge | None,
     *packages: Package,
     system: LinuxInfo = UBUNTU,
     answer: Callable[[httpx.Request], httpx.Response] = site,
@@ -395,7 +456,7 @@ def test_unfixed_package_is_affected(tmp_path: Path) -> None:
     assert verdicts(result) == [("bash", Verdict.AFFECTED, "")]
     page = render(result, datetime.now(UTC))
     assert "0개 제품에 업데이트가 필요합니다" in page
-    assert "배포판이 아직 고치지 않음" in page
+    assert "수정 버전이 아직 없음" in page
 
 
 @pytest.mark.parametrize("version", ["1.27.3-1~noble", "0.9-1~noble"])
@@ -455,7 +516,7 @@ def test_changed_result_format_is_not_safe(
 
 
 def test_failed_grype_is_not_safe(tmp_path: Path) -> None:
-    def fail(body: bytes) -> bytes:
+    def fail(body: bytes, cves: Sequence[str]) -> tuple[bytes, bytes]:
         raise GrypeError("실패")
 
     for grype in (fail, None):
@@ -495,6 +556,24 @@ def test_kernel_without_data_needs_check(tmp_path: Path) -> None:
         ("apache2", "Apache HTTP Server", True),
         ("php8.3", "PHP 8.3", True),
         ("docker-ce", "Docker Engine", True),
+        ("nodejs", "Node.js", True),
+        ("nodejs20", "Node.js", True),
+        ("php74-php", "PHP", True),
+        ("rh-php73-php", "PHP 8.2", True),
+        ("rh-postgresql13-postgresql", "PostgreSQL", True),
+        ("httpd24-httpd", "Apache HTTP Server", True),
+        ("nginx-plus", "NGINX Plus", True),
+        ("kernel-lt", "Linux Kernel", True),
+        ("java-17-amazon-corretto", "Java SE", True),
+        ("mysql-community", "MySQL Server", True),
+        ("MariaDB-server", "MariaDB", True),
+        # 빌드에 쓰는 파일이며 커널이나 Java가 아니다.
+        ("kernel-srpm-macros", "Linux Kernel", False),
+        ("java-atk-wrapper", "Java SE", False),
+        ("nodejs", "Node.js Driver", False),
+        ("nodejs-packaging", "Node.js", False),
+        ("python3-redis", "Redis", False),
+        ("file", "Ninja Forms - File Uploads", False),
         ("nginx", "다른 제품", False),
         ("git", "GitLab CE/EE", False),
     ],
@@ -528,6 +607,24 @@ def test_external_package_found_by_grype_is_not_repeated(tmp_path: Path) -> None
     nginx = deb("nginx", "8.0", origin="nginx/stable/noble", vendor="N <n@f5.com>")
     result = scan(tmp_path, grype, nginx, KERNEL, answer=notice_site("nginx"))
     assert [(f.product, f.cve) for f in result.findings] == [("nginx", CVE)]
+
+
+def test_external_package_with_other_data_is_linked_to_notice(tmp_path: Path) -> None:
+    # 자료에 이 이름의 예전 취약점만 있으면 새 공지를 놓치지 않게 한다.
+    grype = FakeGrype(nginx=("CVE-2020-0001", "9.0"))
+    nginx = deb("nginx", "8.0", origin="nginx/stable/noble", vendor="N <n@f5.com>")
+    result = scan(tmp_path, grype, nginx, KERNEL, answer=notice_site("nginx"))
+    assert verdicts(result) == [("nginx", Verdict.CHECK, "")]
+
+
+def test_external_copy_of_same_version_is_judged_separately(tmp_path: Path) -> None:
+    # 배포판의 패키지가 안전해도 버전이 같은 외부 패키지는 확인해야 한다.
+    source = "nodejs-22.1-1.el9.src.rpm"
+    packages = [rpm("nodejs", "0:22.1-1.el9", source, vendor=v) for v in ("Rocky", "")]
+    grype = FakeGrype(nodejs=(CVE, "22.1-1.el9"))
+    result = scan(tmp_path, grype, *packages, system=ROCKY)
+    found = [item for item in verdicts(result) if item[0] == "nodejs"]
+    assert found == [("nodejs", Verdict.CHECK, "")]
 
 
 def test_compared_version_is_used_before_lowest(tmp_path: Path) -> None:
@@ -588,9 +685,9 @@ def test_extended_support_is_passed(
 ) -> None:
     sent: list[dict[str, Any]] = []
 
-    def grype(body: bytes) -> bytes:
+    def grype(body: bytes, cves: Sequence[str]) -> tuple[bytes, bytes]:
         sent.append(json.loads(body)["distro"])
-        return FakeGrype()(body)
+        return FakeGrype()(body, cves)
 
     scan(tmp_path, grype, deb("bash", origin=origin), KERNEL)
     assert sent[0]["extendedSupport"] is expected
@@ -627,12 +724,326 @@ def test_module_and_epoch_are_passed() -> None:
     inventory = parse_inventory(text)
     targets, kernel = select(ROCKY, inventory.packages)
     body = json.loads(to_sbom(ROCKY, targets, kernel))
-    probe, openssl, nodejs = body["artifacts"]
-    # 빈 문자열은 "모듈이 아님"이라는 뜻이라 모듈의 취약점이 빠진다.
-    assert probe["metadata"]["modularityLabel"] is None
-    assert openssl["metadata"]["epoch"] == 1
-    assert openssl["metadata"]["sourceRpm"] == "openssl-3.2.2-6.el9_5.src.rpm"
-    assert nodejs["metadata"]["modularityLabel"].startswith("nodejs:20:")
+    sent = {item["id"]: item["metadata"] for item in body["artifacts"]}
+    openssl, nodejs = sent["0"], sent["1"]
+    assert openssl["epoch"] == 1
+    assert openssl["sourceRpm"] == "openssl-3.2.2-6.el9_5.src.rpm"
+    assert nodejs["modularityLabel"].startswith("nodejs:20:")
+    # 빈 문자열은 "모듈이 아님", None은 "모든 모듈"이라는 뜻이다.
+    assert sent["kisa-secmatch-probe"]["modularityLabel"] is None
+    assert sent["0:1:0"]["modularityLabel"] == ""
+    assert sent["1:1:0"]["modularityLabel"] == nodejs["modularityLabel"]
+    assert sent["1:2:1"]["modularityLabel"] is None
+
+
+# 지원이 끝난 모듈. Red Hat 자료에는 지원 중인 모듈만 있다.
+
+OLD, NEW, NEWER = "CVE-2024-0001", "CVE-2026-0001", "CVE-2026-0002"
+
+
+def notice(day: str, *cves: str) -> Notice:
+    return Notice(day, "공지", "https://example.org", day, cves)
+
+
+def judge_module(
+    label: str, data: dict[str, dict[str, str]], *notices: Notice, **values: Any
+) -> list[tuple[str, Verdict]]:
+    """``data``는 {모듈: {CVE: 수정 버전}}이다. 자료처럼 다른 모듈은 무시한다."""
+    version = "8.0.30-1.el8"
+    package = rpm("php-fpm", f"0:{version}", f"php-{version}.src.rpm", module=label)
+    system = values.get("system", ROCKY)
+    base = rpm("glibc", "0:1-1", "glibc-1-1.src.rpm", vendor=package.vendor)
+    extra = [values["extra"]] if "extra" in values else []
+    targets, kernel = select(system, [base, *extra, package])
+    matches = [match("kisa-secmatch-probe", "CVE-2000-0001", "1")]
+    for item in json.loads(to_sbom(system, targets, kernel))["artifacts"]:
+        metadata = item["metadata"]
+        if not metadata["sourceRpm"].startswith("php-"):
+            continue
+        asked = metadata["modularityLabel"]
+        for module, fixes in data.items():
+            if asked is not None and ":".join(asked.split(":")[:2]) != module:
+                continue
+            for cve, fixed in fixes.items():
+                if not fixed or compare_rpm(item["version"], fixed) < 0:
+                    matches.append(match(item["id"], cve, fixed))
+    status = {"db": {"status": {"built": ""}}}
+    body = json.dumps({"matches": matches, "descriptor": status}).encode()
+    known: dict[str, list[Notice]] = {}
+    for item in notices:
+        for cve in item.cves:
+            known.setdefault(cve, []).append(item)
+    found = to_findings(read_report(body, targets).matches, known, set())
+    return sorted((finding.cve, finding.verdict) for finding in found)
+
+
+@pytest.mark.parametrize("label", ["php:8.0:8080:abc", ""])
+def test_module_without_data_needs_check(label: str) -> None:
+    data = {"php:8.2": {NEW: "8.2.30-1.el8"}}
+    found = judge_module(label, data, notice("2026-11-01", NEW))
+    assert found == [(NEW, Verdict.CHECK)]
+
+
+def test_supported_module_is_compared_by_version() -> None:
+    data = {
+        "php:8.0": {NEW: "8.0.30-2.el8", NEWER: "8.0.30-1.el8"},
+        "php:8.2": {NEW: "8.2.30-1.el8", NEWER: "8.2.30-1.el8"},
+    }
+    found = judge_module("php:8.0:1:a", data, notice("2026-11-01", NEW, NEWER))
+    assert found == [(NEW, Verdict.AFFECTED)]
+
+
+@pytest.mark.parametrize(
+    ("listed", "days", "expected"),
+    [
+        # 같은 공지나 더 새 공지의 취약점이 자료에 있으면 지원 중이다.
+        (NEWER, ("2026-11-01", "2026-11-01"), False),
+        (NEWER, ("2026-11-01", "2026-12-01"), False),
+        # 자료가 끊긴 뒤에 나온 취약점
+        (NEWER, ("2026-12-01", "2026-11-01"), True),
+        # 새 공지에 오래된 취약점이 함께 실린 경우
+        (OLD, ("2026-11-01", "2026-11-01"), True),
+    ],
+)
+def test_module_support_is_judged_by_recent_data(
+    listed: str, days: tuple[str, str], expected: bool
+) -> None:
+    data = {
+        "php:8.0": {listed: "8.0.30-1.el8"},
+        "php:8.2": {listed: "8.2.30-1.el8", NEW: "8.2.30-1.el8"},
+    }
+    notices = notice(days[0], NEW), notice(days[1], listed)
+    found = judge_module("php:8.0:1:a", data, *notices)
+    assert found == [(NEW, Verdict.CHECK)] * expected
+
+
+def test_first_notice_decides_age() -> None:
+    # 예전 취약점을 새 공지에서 다시 언급해도 자료가 새로 나온 것은 아니다.
+    data = {
+        "php:8.0": {NEWER: "8.0.30-1.el8"},
+        "php:8.2": {NEW: "8.2.30-1.el8"},
+    }
+    days = notice("2026-10-01", NEWER), notice("2026-11-01", NEW, NEWER)
+    assert judge_module("php:8.0:1:a", data, *days) == [(NEW, Verdict.CHECK)]
+
+
+def test_same_version_of_other_module_is_judged_separately() -> None:
+    # 기본 php와 php:8.1 모듈의 버전이 우연히 같아도 한쪽의 결과로 덮지 않는다.
+    data = {"": {NEW: "8.0.30-1.el8"}, "php:8.2": {NEW: "8.2.30-1.el8"}}
+    extra = rpm("php-cli", "0:8.0.30-1.el8", "php-8.0.30-1.el8.src.rpm")
+    found = judge_module("php:8.1:1:a", data, notice("2026-11-01", NEW), extra=extra)
+    assert found == [(NEW, Verdict.CHECK)]
+
+
+@pytest.mark.parametrize("system", [CENTOS, STREAM, ORACLE])
+def test_unverified_distribution_is_never_compared_by_version(
+    system: LinuxInfo,
+) -> None:
+    # 고치지 않은 Stream 패키지가 RHEL의 수정 버전보다 높은 번호일 수 있다.
+    data = {"": {NEW: "8.0.30-1.el8", NEWER: "8.0.30-2.el8"}}
+    cves = notice("2026-11-01", NEW, NEWER)
+    found = judge_module("", data, cves, system=system)
+    assert found == [(NEW, Verdict.CHECK), (NEWER, Verdict.CHECK)]
+
+
+def test_unverified_distribution_is_explained(tmp_path: Path) -> None:
+    base = rpm("glibc", "0:1-1", "glibc-1-1.src.rpm", vendor="CentOS")
+    result = scan(tmp_path, FakeGrype(), base, system=STREAM)
+    assert result.coverage.unmapped == ["glibc 0:1-1"]
+    assert ["비교하지 않는 배포판" in text for text in result.coverage.errors] == [True]
+
+
+def test_almalinux_modules_are_not_compared() -> None:
+    # 모듈의 빌드 번호가 Red Hat보다 작아 최신 버전도 취약한 것으로 나온다.
+    data = {"php:8.0": {NEW: "8.0.30-2.el8"}}
+    days = notice("2026-11-01", NEW)
+    assert judge_module("php:8.0:1:a", data, days, system=ALMA) == [
+        (NEW, Verdict.CHECK)
+    ]
+    data = {"": {NEW: "8.0.30-2.el8"}}
+    assert judge_module("", data, days, system=ALMA) == [(NEW, Verdict.AFFECTED)]
+
+
+def test_almalinux_with_modules_has_no_distribution_error(tmp_path: Path) -> None:
+    packages = [
+        rpm("glibc", "0:1-1", "glibc-1-1.src.rpm", vendor="AlmaLinux"),
+        rpm("php", "0:8-1", "php-8-1.src.rpm", vendor="AlmaLinux", module="php:8.2:1"),
+    ]
+    result = scan(tmp_path, FakeGrype(), *packages, system=ALMA)
+    assert not result.coverage.errors
+    assert result.coverage.unmapped == ["php 0:8-1"]
+
+
+# 이름에 버전이 든 패키지
+
+
+def judge_names(name: str, data: dict[str, dict[str, str]], *notices: Notice) -> Any:
+    """``data``는 {원본 이름: {CVE: 수정 버전}}이다."""
+    kind = deb if "~" in name else rpm
+    name = name.removesuffix("~")
+    version = "1.0-1"
+    if kind is rpm:
+        packages = [rpm(name, f"0:{version}", f"{name}-{version}.src.rpm")]
+    else:
+        packages = [deb("bash"), deb(name, version, origin="")]
+    system = ROCKY if kind is rpm else UBUNTU
+    targets, kernel = select(system, packages)
+    matches = [match("kisa-secmatch-probe", "CVE-2000-0001", "1")]
+    body = json.loads(to_sbom(system, targets, kernel))
+    identifiers = [item["id"] for item in body["artifacts"]]
+    # Grype는 ID가 같은 항목을 하나만 남긴다.
+    assert len(set(identifiers)) == len(identifiers)
+    for item in body["artifacts"]:
+        for cve, fixed in data.get(item["name"], {}).items():
+            if compare_rpm(item["version"], fixed) < 0:
+                matches.append(match(item["id"], cve, fixed))
+    status = {"db": {"status": {"built": ""}}}
+    text = json.dumps({"matches": matches, "descriptor": status}).encode()
+    known = {cve: [item] for item in notices for cve in item.cves}
+    found = to_findings(read_report(text, targets).matches, known, set())
+    return [(finding.product, finding.cve, finding.verdict) for finding in found]
+
+
+@pytest.mark.parametrize(
+    ("name", "next_name"),
+    [
+        ("java-11-openjdk", "java-17-openjdk"),
+        ("dotnet6.0", "dotnet10.0"),
+        ("nodejs20", "nodejs22"),
+        ("php7.4", "php8.2"),
+        ("python3.6", "python3.12"),
+        # 배포판을 올린 뒤 남은 deb 패키지
+        ("postgresql-13~", "postgresql-15"),
+    ],
+)
+def test_ended_numbered_package_needs_check(name: str, next_name: str) -> None:
+    data = {name.removesuffix("~"): {OLD: "1.0-1"}, next_name: {NEW: "2.0-1"}}
+    found = judge_names(name, data, notice("2026-11-01", NEW, OLD))
+    expected = [(name.removesuffix("~"), NEW, Verdict.CHECK)]
+    assert [item for item in found if item[1] == NEW] == expected
+
+
+def test_unverified_distribution_asks_next_version() -> None:
+    vendor = "Oracle America"
+    packages = [
+        rpm(name, "0:1-1", f"{name}-1-1.src.rpm", vendor=vendor)
+        for name in ("glibc", "dotnet6.0")
+    ]
+    targets, kernel = select(ORACLE, packages)
+    items = json.loads(to_sbom(ORACLE, targets, kernel))["artifacts"]
+    assert "dotnet10.0" in {item["name"] for item in items}
+
+
+def test_supported_numbered_package_ignores_next_version() -> None:
+    data = {"java-17-openjdk": {NEW: "1.0-1"}, "java-21-openjdk": {NEWER: "2.0-1"}}
+    assert not judge_names("java-17-openjdk", data, notice("2026-11-01", NEW, NEWER))
+
+
+def test_name_with_several_numbers_has_no_next_version() -> None:
+    # java-1.8.0-openjdk의 다음 이름은 규칙으로 만들 수 없다.
+    data = {"java-1.9.0-openjdk": {NEW: "2.0-1"}, "java-2.8.0-openjdk": {NEW: "2.0-1"}}
+    assert not judge_names("java-1.8.0-openjdk", data, notice("2026-11-01", NEW))
+
+
+# 자료에 없는 패키지와 취약점
+
+
+def test_leftover_package_is_linked_to_notice_by_name(tmp_path: Path) -> None:
+    # Debian 11에서 12로 올리면 php7.4가 남는다. Debian 12의 자료에는 이 이름이 없다.
+    old = deb("php7.4-fpm", "7.4.33-1", source="php7.4", origin="")
+    answer = notice_site("PHP 8.2")
+    result = scan(tmp_path, FakeGrype(), old, KERNEL, answer=answer)
+    assert verdicts(result) == [("php7.4", Verdict.CHECK, "")]
+    assert "이름이 같은 제품의 공지" in result.findings[0].reason
+    # 이유가 하나면 접힌 표를 열지 않아도 보인다.
+    assert f"<p>{result.findings[0].reason}</p>" in render(result, datetime.now(UTC))
+
+
+def test_distribution_package_with_data_is_not_linked_by_name(tmp_path: Path) -> None:
+    answer = notice_site("PHP 8.2")
+    grype = FakeGrype(**{"php8.2": ("CVE-2020-0001", "8.2.1")})
+    for origin in (NOBLE, ""):
+        package = deb("php8.2-fpm", "8.2.5-1", source="php8.2", origin=origin)
+        assert not scan(tmp_path, grype, package, KERNEL, answer=answer).findings
+
+
+@pytest.mark.parametrize(
+    ("system", "packages", "product", "name"),
+    [
+        (UBUNTU, [KERNEL], "Linux Kernel", "linux"),
+        (
+            LinuxInfo("ubuntu", "22.04", "6.8.0-51-generic", "x86_64", "Ubuntu"),
+            [deb(KERNEL.name, KERNEL.version, source="linux-hwe-6.8")],
+            "Linux Kernel",
+            "linux-hwe-6.8",
+        ),
+        (UBUNTU, [KERNEL, deb("php8.3-fpm", source="php8.3")], "PHP", "php8.3"),
+        (
+            ROCKY,
+            [rpm("httpd-core", "0:2.4-9", "httpd-2.4-9.src.rpm")],
+            "Apache HTTP Server",
+            "httpd",
+        ),
+    ],
+)
+def test_cve_without_record_needs_check(
+    tmp_path: Path, system: LinuxInfo, packages: list[Package], product: str, name: str
+) -> None:
+    # 자료에서 빠진 취약점도 Grype의 결과에는 영향이 없는 것처럼 나오지 않는다.
+    answer = notice_site(product)
+    grype = FakeGrype(httpd=("CVE-2020-0001", "2.4-9"))
+    result = scan(tmp_path, grype, *packages, system=system, answer=answer)
+    assert name not in {finding.product for finding in result.findings}
+    assert grype.asked == [CVE]
+    grype.records = {"nvd", "suse"}
+    result = scan(tmp_path, grype, *packages, system=system, answer=answer)
+    found = [item for item in result.findings if item.product == name]
+    assert [(item.cve, item.verdict) for item in found] == [(CVE, Verdict.CHECK)]
+    assert found[0].notices and "기록이 없음" in found[0].reason
+
+
+@pytest.mark.parametrize(
+    ("system", "provider"),
+    [(UBUNTU, "ubuntu"), (DEBIAN, "debian"), (ROCKY, "rhel"), (ALMA, "rhel")],
+)
+def test_record_of_own_distribution_is_used(system: LinuxInfo, provider: str) -> None:
+    target = Target(deb("php8.3"), Source.DISTRO, "php8.3", "1")
+    mentions, notices = [Mention(target, NEW)], {NEW: [notice("2026-11-01", NEW)]}
+    for name in ("ubuntu", "debian", "rhel", "nvd"):
+        found = missing_records(system, mentions, {NEW: {name}}, notices, {NEW})
+        assert [item.exploited for item in found] == [True] * (name != provider)
+
+
+def test_external_package_is_not_searched_for_record(tmp_path: Path) -> None:
+    grype = FakeGrype()
+    nginx = deb("nginx", "8.0", origin="nginx/stable/noble", vendor="N <n@f5.com>")
+    scan(tmp_path, grype, nginx, KERNEL, answer=notice_site("nginx"))
+    assert grype.asked == []
+
+
+@pytest.mark.parametrize("body", [b"{}x", b"null", b"[1]", b'[{"id": "CVE-2026-1"}]'])
+def test_changed_record_format_is_error(body: bytes) -> None:
+    with pytest.raises(LinuxError, match="형식"):
+        read_records(body)
+
+
+@pytest.mark.parametrize("key", ["-1", "0:9:0", "0:1", "0:1:0:0", "a", "1 ", "٠"])
+def test_unknown_item_in_result_is_error(key: str) -> None:
+    targets, _ = select(UBUNTU, [deb("bash")])
+    status = {"db": {"status": {"built": ""}}}
+    matches = [match("kisa-secmatch-probe", CVE, ""), match(key, CVE, "")]
+    body = {"matches": matches, "descriptor": status}
+    with pytest.raises(LinuxError, match="형식"):
+        read_report(json.dumps(body).encode(), targets)
+
+
+def test_zero_epoch_is_hidden_like_rpm(tmp_path: Path) -> None:
+    source = "bash-5.1.8-6.el9.src.rpm"
+    for fixed, shown in (("0:5.1.8-9.el9", "5.1.8-9.el9"), ("1:5.1-1", "1:5.1-1")):
+        grype = FakeGrype(bash=(CVE, fixed))
+        package = rpm("bash", "0:5.1.8-6.el9", source)
+        result = scan(tmp_path, grype, package, system=ROCKY)
+        assert result.findings[0].fix == shown
 
 
 def test_steps_use_package_order(tmp_path: Path) -> None:

@@ -17,18 +17,28 @@ _DEB_MAINTAINER = {
     "ubuntu": re.compile(r"@([\w.-]+\.)?(ubuntu\.com|debian\.(org|net))>?$"),
     "debian": re.compile(r"@([\w.-]+\.)?debian\.(org|net)>?$"),
 }
-_RPM_VENDORS = {
-    "rocky": {"Rocky", "Rocky Enterprise Software Foundation"},
-    "almalinux": {"AlmaLinux"},
-    "rhel": {"Red Hat, Inc."},
-}
+# 취약점 자료의 수정 버전과 비교해도 되는 배포판. Red Hat의 자료에는 아직 고치지 않은
+# 취약점도 있고, 이 배포판들은 RHEL과 같은 버전을 쓴다. Oracle, Amazon, Fedora의 자료에는
+# 고친 취약점만 있고 여러 커널 계열이 한 이름을 쓴다. CentOS Stream은 RHEL보다 앞선
+# 버전을 쓴다. 공식 자료와 대조해 보지 않은 배포판은 여기에 넣지 않는다.
+_RPM_COMPARABLE = {"rocky", "almalinux", "rhel"}
+# AlmaLinux는 모듈의 빌드 번호를 따로 붙여 Red Hat의 수정 버전과 순서가 다르다.
+_OWN_MODULES = {"almalinux"}
+# 배포판만 만드는 기본 패키지. 외부 저장소가 바꾸지 않으므로, 이 패키지를 만든 곳을 이
+# 배포판의 공식 제공자로 본다. 배포판마다 이름을 적어 두지 않아도 된다.
+_RPM_BASE = {"basesystem", "filesystem", "glibc", "setup"}
+# 기본 패키지만으로 알 수 없는 이름. Rocky 9에는 두 이름이 섞여 있다.
+_RPM_VENDORS = {"rocky": {"Rocky", "Rocky Enterprise Software Foundation"}}
 # 버전 체계가 달라 배포판의 수정 버전과 비교할 수 없는 저장소.
 _OTHER_SUITE = re.compile(r"backports|proposed|experimental")
 # 메타 패키지 linux-image-6.12-amd64와 구분하려고 버전 세 자리까지 확인한다.
 _KERNEL_DEB = re.compile(
     r"linux-(?:image|modules|modules-extra)(?:-unsigned)?-(\d+\.\d+\.\d+.*)", re.ASCII
 )
-_KERNEL_RPM = re.compile(r"kernel(?:-(rt|64k))?(?:-core|-modules|-modules-core)?")
+# Oracle은 kernel-uek, Amazon은 kernel6.12라는 이름도 쓴다.
+_KERNEL_RPM = re.compile(
+    r"kernel(?:\d+\.\d+)?(?:-(rt|64k|uek))?(?:-core|-modules|-modules-core)?", re.ASCII
+)
 _KERNEL_META = ("linux-meta", "linux-latest")
 _SOURCE_RPM = re.compile(r"(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm")
 _SIGNED_ARCH = re.compile(r"-(amd64|arm64|i386|armhf|ppc64el|s390x|riscv64|loong64)$")
@@ -40,7 +50,13 @@ class Source(Enum):
     DISTRO = "배포판"
     # 배포판 것으로 보이지만 저장소에서 이 버전을 찾지 못했다.
     LIKELY = "배포판으로 보임"
+    # 배포판 것이지만, 자료의 수정 버전과 비교할 수 없다.
+    UNVERIFIED = "비교할 수 없는 배포판 패키지"
     OTHER = "외부"
+
+
+# 자료의 수정 버전과 비교하지 않는 패키지.
+UNCOMPARED = (Source.OTHER, Source.UNVERIFIED)
 
 
 @dataclass(frozen=True)
@@ -74,6 +90,7 @@ def select(
     """
     packages = list(packages)
     codename = _codename(system, packages)
+    vendors = _rpm_vendors(system, packages)
     releases = {id(package): _kernel_release(package) for package in packages}
     sources = {"linux", "kernel"} | {
         _source_name(package)[0] for package in packages if releases[id(package)]
@@ -91,7 +108,10 @@ def select(
             running = name
         elif name in sources or name.startswith(_KERNEL_META):
             continue
-        source = _source(system, package, codename)
+        if package.kind == "rpm":
+            source = _rpm_source(system, package, vendors)
+        else:
+            source = _deb_source(system, package, codename)
         targets.append(Target(package, source, name, version))
     return targets, Kernel(system.kernel, running, tuple(sorted(others)))
 
@@ -123,10 +143,21 @@ def _origins(package: Package) -> list[tuple[str, str, str]]:
     return [(item[0], item[1], item[2]) for item in parts if len(item) == 3]
 
 
-def _source(system: LinuxInfo, package: Package, codename: str) -> Source:
-    if package.kind == "rpm":
-        known = package.vendor in _RPM_VENDORS.get(system.id, set())
-        return Source.DISTRO if known else Source.OTHER
+def _rpm_vendors(system: LinuxInfo, packages: Iterable[Package]) -> set[str]:
+    """이 배포판의 패키지를 만드는 곳의 이름을 구한다."""
+    found = {package.vendor for package in packages if package.name in _RPM_BASE}
+    return (found | _RPM_VENDORS.get(system.id, set())) - {""}
+
+
+def _rpm_source(system: LinuxInfo, package: Package, vendors: set[str]) -> Source:
+    if package.vendor not in vendors:
+        return Source.OTHER
+    own = bool(package.module) and system.id in _OWN_MODULES
+    comparable = system.id in _RPM_COMPARABLE and not own
+    return Source.DISTRO if comparable else Source.UNVERIFIED
+
+
+def _deb_source(system: LinuxInfo, package: Package, codename: str) -> Source:
     names = _DEB_ORIGINS.get(system.id, set())
     for origin, suite, name in _origins(package):
         regular = not _OTHER_SUITE.search(f"{suite} {name}")

@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import subprocess
 import sys
 import tarfile
@@ -60,15 +61,16 @@ def serve(body: bytes) -> httpx.MockTransport:
 class Runs:
     """실행한 명령을 기록하고 정해진 결과를 돌려준다."""
 
-    def __init__(self, code: int = 0) -> None:
+    def __init__(self, code: int = 0, output: bytes = b"{}") -> None:
         self.code = code
+        self.output = output
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
 
     def __call__(
         self, command: list[str], **options: Any
     ) -> subprocess.CompletedProcess[bytes]:
         self.calls.append((command, options))
-        return subprocess.CompletedProcess(command, self.code, b"{}", b"failed")
+        return subprocess.CompletedProcess(command, self.code, self.output, b"failed")
 
 
 @pytest.mark.parametrize("kind", ["zip", "tar.gz"])
@@ -149,6 +151,48 @@ def test_program_is_run_from_verified_copy(
     grype.scan(b"{}")
     command, options = runs.calls[0]
     assert Path(command[0]).parent == Path(options["cwd"])
+
+
+def test_search_is_split_to_fit_command_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = packed("zip")
+    use_build(monkeypatch, body)
+    runs = Runs(output=b'[{"id": "CVE-2026-0001", "provider": "rhel"}]')
+    monkeypatch.setattr(subprocess, "run", runs)
+    grype = Grype(tmp_path)
+    grype.install(serve(body))
+    cves = [f"CVE-2026-{number:05}" for number in range(2500)]
+    assert len(json.loads(grype.search(cves))) == 3
+    asked = [word for command, _ in runs.calls for word in command if "CVE-" in word]
+    assert asked == cves
+    assert all(len(" ".join(command)) < 32_000 for command, _ in runs.calls)
+    assert grype.search([]) == b"[]"
+
+
+@pytest.mark.parametrize("output", [b"null", b"[]"])
+def test_search_without_result_is_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: bytes
+) -> None:
+    body = packed("zip")
+    use_build(monkeypatch, body)
+    monkeypatch.setattr(subprocess, "run", Runs(output=output))
+    grype = Grype(tmp_path)
+    grype.install(serve(body))
+    assert grype.search(["CVE-2026-0001"]) == b"[]"
+
+
+@pytest.mark.parametrize("output", [b"", b"1", b"not json"])
+def test_unreadable_search_result_is_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: bytes
+) -> None:
+    body = packed("zip")
+    use_build(monkeypatch, body)
+    monkeypatch.setattr(subprocess, "run", Runs(output=output))
+    grype = Grype(tmp_path)
+    grype.install(serve(body))
+    with pytest.raises(GrypeError, match="조회"):
+        grype.search(["CVE-2026-0001"])
 
 
 def test_leftover_database_is_removed_at_start(

@@ -6,6 +6,7 @@ Grype는 외부 실행 파일이다. 공개된 SHA-256과 다르면 실행하지
 
 import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -13,8 +14,10 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.request import getproxies
 
 import httpx
@@ -25,6 +28,8 @@ _MAX_ARCHIVE = 100 * 1024 * 1024
 _UPDATE_TIMEOUT = 30 * 60
 _SCAN_TIMEOUT = 10 * 60
 _NEEDED_SPACE = 5 * 1024**3
+# Windows의 명령줄은 32,767자까지다.
+_SEARCH_SIZE = 1000
 
 
 # 사내망에서 자료를 받는 데 필요한 값.
@@ -116,6 +121,23 @@ class Grype:
             path = Path(folder) / "packages.json"
             path.write_bytes(sbom)
             return self._run([f"sbom:{path}", "-o", "json"], timeout=_SCAN_TIMEOUT)
+
+    def search(self, cves: Sequence[str]) -> bytes:
+        """취약점마다 어느 배포판의 자료에 기록이 있는지 JSON으로 돌려준다.
+
+        ``scan``은 영향이 없다고 기록된 취약점과 기록이 없는 취약점을 구분하지 않는다.
+        """
+        found: list[Any] = []
+        for start in range(0, len(cves), _SEARCH_SIZE):
+            chosen = cves[start : start + _SEARCH_SIZE]
+            arguments = ["db", "search", "vuln", *chosen, "-o", "json", "--limit", "0"]
+            body = self._run(arguments, timeout=_SCAN_TIMEOUT)
+            try:
+                # 하나도 없으면 null이 나온다.
+                found += json.loads(body) or []
+            except (ValueError, TypeError) as error:
+                raise GrypeError(f"Grype의 조회 결과를 읽지 못함: {error}") from error
+        return json.dumps(found).encode()
 
     def remove_database(self) -> bool:
         """압축을 풀면 3GB가 넘는 취약점 자료를 지운다.

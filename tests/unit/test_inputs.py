@@ -101,6 +101,8 @@ def test_rpm_inventory_keeps_module() -> None:
         ("source\tdpkg\t3", "source\tdpkg\t4"),
         ("source\tdpkg", "source\tother"),
         ("source\tapt-origin\t2", "source\tdpkg\t3"),
+        # 숫자가 4,300자리를 넘으면 Python이 정수로 바꾸지 못한다.
+        ("1.27.3-1~noble\tamd64", "9" * 5000 + "\tamd64"),
     ],
 )
 def test_broken_linux_inventory_is_rejected(old: str, new: str) -> None:
