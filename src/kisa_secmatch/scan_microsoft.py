@@ -154,7 +154,7 @@ class MicrosoftScan:
 
     def _fetch(self, month: Month, recent: bool) -> dict[str, Any] | None:
         try:
-            return fetch_month(self._fetcher, month.name, recent=recent)
+            return fetch_month(self._fetcher, month, recent=recent)
         except FeedError as error:
             self._warn(f"Microsoft {month.name} 자료를 받지 못했습니다: {error}")
             return None
@@ -186,8 +186,8 @@ class MicrosoftScan:
         missing = {
             cve
             for notice in self._notices
-            if not notice.rows and _is_microsoft(notice.title)
-            for cve in notice.cves
+            if _is_microsoft(notice.title)
+            for cve in _unassigned(notice)
             if cve not in located
         }
         if missing and not failed:
@@ -266,13 +266,21 @@ def _product_cves(app: MicrosoftApp, notice: Notice) -> set[str] | None:
         if mentioned(row.product) or mentioned(maker + row.product)
     ]
     if rows:
-        return {cve for row in rows for cve in row.cves or notice.cves}
+        found = {cve for row in rows for cve in row.cves or notice.cves}
+        return found | _unassigned(notice)
     if mentioned(notice.title):
         return set(notice.cves)
     # 본문에만 있는 이름은 번호가 없으면 일반적인 안내일 수 있다.
     if notice.cves and mentioned(f"{notice.unread}\n{notice.text}"):
         return set(notice.cves)
     return None
+
+
+def _unassigned(notice: Notice) -> set[str]:
+    """표의 어느 줄에도 없어 어느 제품의 것인지 알 수 없는 취약점을 찾는다."""
+    if any(not row.cves for row in notice.rows):
+        return set()
+    return set(notice.cves) - {cve for row in notice.rows for cve in row.cves}
 
 
 def _is_microsoft(title: str) -> bool:

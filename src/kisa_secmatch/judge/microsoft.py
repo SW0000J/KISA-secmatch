@@ -43,7 +43,8 @@ _EDGE = _Product(
     "Microsoft Edge",
     "Microsoft Edge",
     r"Microsoft Edge \(Chromium-based\)(?: Extended Stable)?",
-    "Microsoft Edge",
+    # Edge는 Chromium을 쓰므로 Chrome 공지의 취약점이 대부분 해당한다.
+    r"Microsoft Edge|\bChrome\b|\bChromium\b",
 )
 _PRODUCTS = (
     _EDGE,
@@ -188,7 +189,8 @@ class EdgeJudge(ProductJudge):
     def __init__(self, product: _Product, version: str, cves: Collection[str]) -> None:
         """``cves``에 있는 취약점만 비교한다."""
         super().__init__(product, version, cves)
-        # 같은 취약점에 더 높은 계열의 수정이 함께 적힌 계열
+        # 같은 취약점에 더 높은 계열의 수정이 함께 적힌 계열. 연장 지원 버전은 짝수
+        # 계열에서만 나온다.
         self._extended: set[int] = set()
         self._newest: dict[int, Version] = {}
         # 취약점이 실린 문서에서 가장 높은 빌드
@@ -197,15 +199,17 @@ class EdgeJudge(ProductJudge):
     def _remember(self, found: Mapping[str, list[str]]) -> None:
         known = {cve: _parse_all(builds) or [] for cve, builds in found.items()}
         every = [version for fixes in known.values() for version in fixes]
+        top = max(every, default=None)
         for version in every:
             major = _major(version)
             newest = self._newest.get(major, version)
             self._newest[major] = max(version, newest)
         for cve, fixes in known.items():
             majors = {_major(version) for version in fixes}
-            self._extended |= majors - {max(majors, default=0)}
-            if every:
-                self._top.setdefault(cve, max(every))
+            lower = majors - {max(majors, default=0)}
+            self._extended |= {major for major in lower if major % 2 == 0}
+            if top is not None:
+                self._top.setdefault(cve, top)
 
     def _compare(self, cve: str, version: Version, fixes: list[Version]) -> Outcome:
         major, top = _major(version), max(fixes)
@@ -217,7 +221,9 @@ class EdgeJudge(ProductJudge):
                 return Outcome(Status.NOT_AFFECTED, f"{top} 이상", top)
             reason = f"연장 지원 버전의 수정({top})만 있어 안정 버전은 확인하지 못함"
             return Outcome(Status.UNKNOWN, reason)
-        if major in self._extended and version >= self._newest[major]:
+        # 새 연장 지원 계열이 나오면 이전 계열은 더 고치지 않는다.
+        current = max(self._extended, default=0)
+        if major == current and version >= self._newest[major]:
             reason = f"연장 지원 버전의 최신 빌드일 수 있음. 안정 버전은 {top} 이상"
             return Outcome(Status.UNKNOWN, reason)
         return Outcome(Status.AFFECTED, f"{top} 미만", top)
@@ -245,35 +251,31 @@ class NetJudge:
         self._updates = updates
         self._cves = cves
         self._results: dict[str, MicrosoftResult] = {}
-        self._listed = self._matched = False
+        # 이 컴퓨터의 항목이 자료에 있는지, 지금까지 본 문서에 수정이 나왔는지 여부
+        self._listed = self._matched = self._supported = False
 
     def add(self, document: Document) -> None:
         """새 문서부터 차례로 부른다. 같은 취약점은 새 문서의 값을 쓴다."""
-        ids = set()
-        for item in document["ProductTree"]["FullProductName"]:
-            match = _NET_PRODUCT.fullmatch(item["Value"])
-            if match is None:
-                continue
-            self._listed = True
-            versions = set(re.split(r" AND |/", match.group("versions")))
-            if _place(match.group("place")) == self._place and self._uses(versions):
-                ids.add(item["ProductID"])
+        ids, others = self._find_ids(document)
         self._matched = self._matched or bool(ids)
+        self._supported = self._supported or any(
+            _fixes(item, ids) for item in document["Vulnerability"]
+        )
         for item in document["Vulnerability"]:
-            if item["CVE"] not in self._cves:
+            cve = item["CVE"]
+            if cve not in self._cves:
                 continue
-            results = [
-                MicrosoftResult(item["CVE"], self._compare(fix), fix_update(fix))
-                for fix in _fixes(item, ids)
-            ]
-            if not results and is_affected(item, ids):
+            if _fixes(item, ids):
+                self._results.setdefault(cve, self._judge(cve, _fixes(item, ids)))
+            elif is_affected(item, ids):
                 outcome = Outcome(Status.UNKNOWN, "수정 버전이 적혀 있지 않음")
-                results.append(MicrosoftResult(item["CVE"], outcome, ""))
-            if results:
-                worst = max(
-                    results, key=lambda found: _SEVERITY.index(found.outcome.status)
-                )
-                self._results.setdefault(worst.cve, worst)
+                self._results.setdefault(cve, MicrosoftResult(cve, outcome, ""))
+            elif not self._supported and is_affected(item, others):
+                # 같은 때나 그 뒤에 나온 수정이 하나도 없으면 영향이 없는 것이 아니라
+                # 지원이 끝나 자료에 나오지 않는 것일 수 있다.
+                reason = "다른 Windows에는 있지만 이 Windows의 수정이 자료에 없음"
+                outcome = Outcome(Status.UNKNOWN, f"{reason}. 지원이 끝났을 수 있음")
+                self._results.setdefault(cve, MicrosoftResult(cve, outcome, ""))
 
     def finish(self) -> tuple[list[MicrosoftResult], str]:
         """판정과, 안전하다고 할 수 없는 이유를 돌려준다."""
@@ -283,28 +285,51 @@ class NetJudge:
             return [], "자료에 이 Windows의 .NET Framework 항목이 없음"
         return list(self._results.values()), ""
 
-    def _uses(self, versions: set[str]) -> bool:
-        """제품 이름에 적힌 버전이 이 컴퓨터에 설치된 조합인지 확인한다.
+    def _find_ids(self, document: Document) -> tuple[set[str], set[str]]:
+        """이 컴퓨터의 제품 번호와, 같은 버전의 다른 Windows 번호를 찾는다.
 
         Windows Server 2022에는 "3.5 AND 4.8"과 "3.5 AND 4.8.1"이 따로 있다. 3.5만
         보고 고르면 설치하지 않은 4.8.1의 업데이트를 안내하게 된다.
         """
-        if not self._old:
-            return self._net4 in versions
-        others = versions - {"3.5"}
-        return "3.5" in versions and (
-            not others or not self._net4 or self._net4 in others
-        )
+        own = "3.5" if self._old else self._net4
+        exact, loose, others = set(), set(), set()
+        for item in document["ProductTree"]["FullProductName"]:
+            match = _NET_PRODUCT.fullmatch(item["Value"])
+            if match is None:
+                continue
+            self._listed = True
+            versions = set(re.split(r" AND |/", match.group("versions")))
+            if own not in versions:
+                continue
+            if _place(match.group("place")) != self._place:
+                others.add(item["ProductID"])
+                continue
+            loose.add(item["ProductID"])
+            if not self._old or versions == {own} or self._net4 in versions:
+                exact.add(item["ProductID"])
+        # Server 2016의 4.8은 "4.8 on ..."으로 따로 나와 3.5와 함께 적힌 줄이 없다.
+        return exact or loose, others
 
-    def _compare(self, fix: Mapping[str, Any]) -> Outcome:
-        start = "2.0." if self._old else "4."
-        parts = [
-            part.strip()
-            for part in re.split(r" AND | & ", str(fix["FixedBuild"]))
-            if part.strip().startswith(start)
+    def _judge(self, cve: str, fixes: list[Mapping[str, Any]]) -> MicrosoftResult:
+        """3.5나 4.x의 값이 있는 수정을 모두 비교해 가장 나쁜 결과를 쓴다."""
+        own = [(fix, parts) for fix in fixes if (parts := self._own_parts(fix))]
+        if not own:
+            outcome = Outcome(Status.UNKNOWN, "자료의 수정 버전을 읽지 못함")
+            return MicrosoftResult(cve, outcome, "")
+        results = [
+            MicrosoftResult(cve, self._compare(fix, parts), fix_update(fix))
+            for fix, parts in own
         ]
+        return max(results, key=lambda item: _SEVERITY.index(item.outcome.status))
+
+    def _own_parts(self, fix: Mapping[str, Any]) -> list[str]:
+        start = "2.0." if self._old else "4."
+        parts = re.split(r" AND | & ", str(fix["FixedBuild"]))
+        return [part.strip() for part in parts if part.strip().startswith(start)]
+
+    def _compare(self, fix: Mapping[str, Any], parts: list[str]) -> Outcome:
         fixes = _parse_all(parts)
-        if not fixes or self._version is None:
+        if fixes is None or self._version is None:
             return Outcome(Status.UNKNOWN, "자료의 수정 버전을 읽지 못함")
         outcome = _at_least(self._version, max(fixes))
         number = fix_update(fix)
@@ -321,6 +346,7 @@ _OFFICE_CHANNELS = {
     "7ffbc6bf-bc32-4f92-8982-f9dd17fd3114": "Semi-Annual Enterprise Channel",
     "b8f9b850-328d-4355-9145-c59439a0c4cf": "Semi-Annual Enterprise Channel (Preview)",
 }
+_OFFICE_UNSUPPORTED = "이 Office의 종류나 업데이트 채널은 비교하지 못함"
 _OFFICE_DOCUMENT = re.compile(r"Microsoft 365 Apps for Enterprise for \d\d-bit Systems")
 
 
@@ -370,10 +396,9 @@ class OfficeJudge:
             for name, build in builds
             if build == self._build
         }
-        chosen = found or {channel}
-        # 미리 보기처럼 최근 항목에 빌드가 없는 채널은 비교할 수 없다.
-        newest = self._releases[0][0] if self._releases else []
-        return chosen if any(name in chosen for name, _ in newest) else set()
+        if channel and (channel in found or not found):
+            return {channel}
+        return found
 
     def add(self, document: Document) -> None:
         """월간 문서에서 Microsoft 365 앱에 영향이 있는 취약점을 모은다."""
@@ -391,13 +416,16 @@ class OfficeJudge:
     def finish(self) -> tuple[list[MicrosoftResult], str]:
         """판정과, 안전하다고 할 수 없는 이유를 돌려준다."""
         if not self._channels:
-            return [], "이 Office의 종류나 업데이트 채널은 비교하지 못함"
+            return [], _OFFICE_UNSUPPORTED
         found: dict[str, list[str]] = {cve: [] for cve in self._affected}
         for builds, cves in self._releases:
             own = [f"16.0.{build}" for name, build in builds if name in self._channels]
             for cve in cves:
                 if cve in self._cves:
                     found.setdefault(cve, []).extend(own)
+        if found and not any(found.values()):
+            # 미리 보기처럼 더는 빌드가 나오지 않는 채널이다.
+            return [], _OFFICE_UNSUPPORTED
         return [
             MicrosoftResult(cve, self._compare(builds), "")
             for cve, builds in sorted(found.items())
