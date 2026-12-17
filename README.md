@@ -75,7 +75,14 @@ KISA 공지에 나온 취약점의 기록이 배포판 자료에 아예 없으�
 | 확인 필요 | 자료가 없거나, 해석하지 못했거나, 서로 달라 판정하지 못함. **안전하다는 뜻이 아님** |
 | 비교하지 못한 프로그램 | 이름 대응표에 없어 확인하지 않음. **안전하다는 뜻이 아님** |
 
-Windows에서 비교하는 제품은 Windows 11과 Windows Server, Node.js, Java SE, 한컴오피스 2022, Python, Go, Git, Google Chrome입니다. 제품별로 비교한 취약점 수는 결과 화면에 표시합니다. 제품은 [products.toml](src/kisa_secmatch/data/products.toml)에 추가할 수 있습니다.
+Windows에서 비교하는 제품은 다음과 같습니다.
+
+- **Microsoft:** Windows 11과 Windows Server, Microsoft 365 앱(Office), Edge, Visual Studio Code, .NET Framework, WSL, OneDrive
+- **그 밖의 제품:** Node.js, Java SE, 한컴오피스 2022, Python, Go, Git, Google Chrome
+
+Office는 Windows 11과 10의 Microsoft 365 앱만 비교합니다. Office LTSC, 2024, 2021 같은 영구 라이선스 제품은 "확인 필요"로 표시합니다.
+
+제품별로 비교한 취약점 수는 결과 화면에 표시합니다. Microsoft가 아닌 제품은 [products.toml](src/kisa_secmatch/data/products.toml)에 추가할 수 있습니다.
 
 ## 외부로 보내는 것
 

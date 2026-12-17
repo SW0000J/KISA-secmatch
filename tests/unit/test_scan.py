@@ -184,6 +184,7 @@ def test_patched_products_have_no_findings(site: Site, store: Store) -> None:
     assert not result.coverage.errors
     assert [(item.name, item.count) for item in result.compared] == [
         ("Node.js 22.23.5", 1),
+        (".NET Framework", 0),
         ("Windows 26100.10251", 2),
     ]
 
@@ -366,7 +367,7 @@ def test_text_about_compared_product_adds_nothing(site: Site, store: Store) -> N
 def test_broken_markup_does_not_stop_run(site: Site, store: Store) -> None:
     # Python 버전에 따라 오류가 나기도 하고 주석으로 처리되기도 한다.
     site.notice = "<p><![알림] Node.js</p>"
-    assert len(run(site, store, NODE).compared) == 2
+    assert len(run(site, store, NODE).compared) == 3
 
 
 def test_notice_safe_but_cve_record_affected_needs_check(
@@ -428,6 +429,17 @@ def test_windows_vulnerability_without_build_needs_check(
     site.months["2026-Dec"] = msrc(("CVE-2026-9002", None))
     result = run(site, store, NODE)
     assert verdicts(result, "Windows") == {Verdict.CHECK}
+
+
+def test_windows_is_compared_beyond_kisa_notices(site: Site, store: Store) -> None:
+    # 다른 제품의 결과와 달리 Windows는 KISA 공지에 없는 취약점도 비교한다.
+    wsl = App("Windows Subsystem for Linux", "3.0", "Microsoft Corporation", "", "")
+    result = run(site, store, wsl, build="26100.10100")
+    assert verdicts(result, "Windows 11") == {Verdict.AFFECTED}
+    flags = {item.name: item.windows for item in result.compared}
+    assert flags["Windows 26100.10100"]
+    assert not flags["Windows Subsystem for Linux 3.0"]
+    assert not result.coverage.unmapped
 
 
 def test_month_without_this_windows_keeps_other_month(site: Site, store: Store) -> None:

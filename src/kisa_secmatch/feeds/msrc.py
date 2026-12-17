@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import date
 from typing import Any
 
 from kisa_secmatch.feeds.http import DAY, FeedError, Fetcher
@@ -12,32 +13,36 @@ _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 _ACCEPT = "application/json"
 
 
-def fetch_months(fetcher: Fetcher, count: int) -> list[dict[str, Any]]:
-    """최근 월간 문서를 새것부터 받는다."""
-    months = fetcher.get(
+def fetch_month_names(fetcher: Fetcher) -> list[tuple[str, date]]:
+    """월간 문서의 이름과 그달의 첫날을 새것부터 돌려준다."""
+    return fetcher.get(
         f"{_API}/updates", max_age=DAY / 2, parse=_parse_months, accept=_ACCEPT
     )
-    return [
-        fetcher.get(
-            f"{_API}/cvrf/{name}",
-            max_age=DAY / 2,
-            parse=parse_document,
-            accept=_ACCEPT,
-        )
-        for name in months[:count]
-    ]
 
 
-def _parse_months(body: bytes) -> list[str]:
+def fetch_month(fetcher: Fetcher, name: str, *, recent: bool) -> dict[str, Any]:
+    """월간 문서 하나를 받는다.
+
+    한 달 분량이 30MB가 넘으므로 거의 바뀌지 않는 지난 문서는 일주일에 한 번만 받는다.
+    """
+    return fetcher.get(
+        f"{_API}/cvrf/{name}",
+        max_age=DAY / 2 if recent else 7 * DAY,
+        parse=parse_document,
+        accept=_ACCEPT,
+    )
+
+
+def _parse_months(body: bytes) -> list[tuple[str, date]]:
     months = []
     for item in json.loads(body)["value"]:
         match = _MONTHLY.fullmatch(item["ID"])
         if match and match.group(2) in _MONTHS:
-            order = (int(match.group(1)), _MONTHS.index(match.group(2)))
-            months.append((order, item["ID"]))
+            month = _MONTHS.index(match.group(2)) + 1
+            months.append((item["ID"], date(int(match.group(1)), month, 1)))
     if not months:
         raise FeedError("Microsoft 월간 문서 목록이 비어 있습니다.")
-    return [name for _, name in sorted(months, reverse=True)]
+    return sorted(months, key=lambda item: item[1], reverse=True)
 
 
 def parse_document(body: bytes) -> dict[str, Any]:

@@ -16,8 +16,8 @@ type Fix = Mapping[str, Any]
 
 
 @dataclass(frozen=True)
-class WindowsResult:
-    """CVE 하나와 설치된 Windows를 비교한 결과."""
+class MicrosoftResult:
+    """CVE 하나와 설치된 Windows나 Microsoft 제품을 비교한 결과."""
 
     cve: str
     outcome: Outcome
@@ -44,9 +44,18 @@ def msrc_product_name(info: WindowsInfo) -> str | None:
     return f"{name} (Server Core installation)" if core else name
 
 
+def windows_release(info: WindowsInfo) -> str | None:
+    """.NET Framework 자료의 제품 이름에 쓰는 Windows 이름을 만든다."""
+    if info.installation_type == "Client":
+        old = int(info.build.split(".")[0]) < _FIRST_WINDOWS_11
+        return f"Windows {10 if old else 11} version {info.display_version}"
+    name = msrc_product_name(info)
+    return name.removesuffix(" (Server Core installation)") if name else None
+
+
 def judge_windows(
     info: WindowsInfo, updates: frozenset[str], document: Mapping[str, Any]
-) -> list[WindowsResult] | None:
+) -> list[MicrosoftResult] | None:
     """월간 문서 하나와 비교한다. 이 Windows가 문서에 없으면 ``None``이다."""
     name = msrc_product_name(info)
     ids = {
@@ -68,16 +77,16 @@ def judge_windows(
             results.append(_judge(item["CVE"], info.build, updates, builds))
         elif fixes:
             results.append(_judge_servicing_stack(item["CVE"], updates, fixes))
-        elif _is_affected(item, ids):
+        elif is_affected(item, ids):
             # 패치가 아직 없거나 자료에 빌드가 빠진 취약점을 조용히 버리지 않는다.
             outcome = Outcome(Status.UNKNOWN, "수정 빌드가 적혀 있지 않음")
-            results.append(WindowsResult(item["CVE"], outcome, ""))
+            results.append(MicrosoftResult(item["CVE"], outcome, ""))
     return results
 
 
 def _judge(
     cve: str, build: str, updates: frozenset[str], fixes: list[Fix]
-) -> WindowsResult:
+) -> MicrosoftResult:
     """일반 업데이트와 핫패치의 수정 빌드를 나눠 비교한다.
 
     핫패치의 수정 빌드가 더 낮다. 그 사이의 빌드는 일반 업데이트만 설치했다면
@@ -86,10 +95,10 @@ def _judge(
     regular = [fix for fix in fixes if not _is_hotpatch(fix)]
     hotpatch = [fix for fix in fixes if _is_hotpatch(fix)]
     main = (regular or hotpatch)[0]
-    update = _kb(main)
+    update = fix_update(main)
 
-    def result(status: Status, reason: str, fixed: Version | None) -> WindowsResult:
-        return WindowsResult(cve, Outcome(status, reason, fixed), update)
+    def result(status: Status, reason: str, fixed: Version | None) -> MicrosoftResult:
+        return MicrosoftResult(cve, Outcome(status, reason, fixed), update)
 
     installed = parse(build)
     family = build.split(".")[0]
@@ -103,8 +112,8 @@ def _judge(
         fixed = parse(_build(fix))
         if fixed is None or installed < fixed:
             continue
-        if _kb(fix) in updates:
-            reason = f"핫패치 {_kb(fix)} 설치됨"
+        if fix_update(fix) in updates:
+            reason = f"핫패치 {fix_update(fix)} 설치됨"
             return result(Status.NOT_AFFECTED, reason, fixed)
         reason = "핫패치 기준은 넘었지만 설치 여부를 확인하지 못함"
         return result(Status.UNKNOWN, reason, None)
@@ -114,22 +123,23 @@ def _judge(
 
 def _judge_servicing_stack(
     cve: str, updates: frozenset[str], fixes: list[Fix]
-) -> WindowsResult:
+) -> MicrosoftResult:
     """서비스 스택 업데이트로만 고치는 취약점을 설치된 업데이트 번호로 판정한다.
 
     서비스 스택의 버전은 Windows의 빌드 번호와 따로 올라가 비교할 수 없다.
     """
-    numbers = [number for fix in fixes if (number := _kb(fix))]
+    numbers = [number for fix in fixes if (number := fix_update(fix))]
     found = next((number for number in numbers if number in updates), None)
     if found:
         outcome = Outcome(Status.NOT_AFFECTED, f"서비스 스택 업데이트 {found} 설치됨")
-        return WindowsResult(cve, outcome, found)
+        return MicrosoftResult(cve, outcome, found)
     names = ", ".join(numbers) or "번호 없음"
     reason = f"서비스 스택 업데이트({names}) 설치 여부를 확인하지 못함"
-    return WindowsResult(cve, Outcome(Status.UNKNOWN, reason), names)
+    return MicrosoftResult(cve, Outcome(Status.UNKNOWN, reason), names)
 
 
-def _is_affected(item: Mapping[str, Any], ids: set[str]) -> bool:
+def is_affected(item: Mapping[str, Any], ids: set[str]) -> bool:
+    """자료에 이 제품이 취약하다고 적혀 있는지 확인한다."""
     return any(
         status.get("Type") == _KNOWN_AFFECTED and ids & set(status["ProductID"])
         for status in item["ProductStatuses"]
@@ -151,7 +161,8 @@ def _build(fix: Fix) -> str:
     return ".".join(parts[2:] if len(parts) == 4 else parts)
 
 
-def _kb(fix: Fix) -> str:
+def fix_update(fix: Fix) -> str:
+    """수정 업데이트의 번호(KB)를 읽는다."""
     description = fix.get("Description")
     value = str(description.get("Value", "")) if isinstance(description, dict) else ""
     return f"KB{value}" if value.isdigit() else ""

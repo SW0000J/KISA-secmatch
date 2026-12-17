@@ -1,7 +1,9 @@
 """수집 결과, 공지 해석, 결과 화면, 요청 처리 시험."""
 
+import re
 import sqlite3
 import sys
+import time
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -44,7 +46,7 @@ def test_example_inventory_is_readable() -> None:
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("#end\t7", "#end\t8"),
+        ("#end\t10", "#end\t11"),
         ("#format\t1", "#format\t9"),
         ("app\twin\tNode.js\t", "app\twin\t"),
         ("kb\tKB5000001", "unknown\tvalue"),
@@ -56,7 +58,7 @@ def test_example_inventory_is_readable() -> None:
         ("source\tregistry-machine64\t1", "source\tregistry-machine64\t많음"),
         ("source\tregistry-machine64\t1\t0\n", "kb\tKB5000002\n"),
         ("#format\t1", "#format\t1\n#format\t1"),
-        ("#end\t7", "#end\t7\nkb\tKB5000002"),
+        ("#end\t10", "#end\t10\nkb\tKB5000002"),
     ],
 )
 def test_broken_inventory_is_rejected(old: str, new: str) -> None:
@@ -114,7 +116,7 @@ def test_broken_linux_inventory_is_rejected(old: str, new: str) -> None:
 
 def test_inventory_without_apps_is_rejected() -> None:
     lines = [line for line in EXAMPLE.splitlines() if not line.startswith("app")]
-    text = "\n".join(lines).replace("#end\t7", "#end\t5")
+    text = "\n".join(lines).replace("#end\t10", "#end\t5")
     with pytest.raises(InventoryError):
         parse_inventory(text)
 
@@ -131,6 +133,11 @@ def test_collector_script_result_is_readable(tmp_path: Path) -> None:
     inventory = parse_inventory(output.read_text(encoding="utf-8"))
     assert inventory.apps
     assert list(tmp_path.iterdir()) == [output]
+    # 지원하는 모든 Windows에 .NET Framework 4.x가 들어 있다.
+    (net,) = [item for item in inventory.components if item.kind == "net4"]
+    assert re.fullmatch(r"4\.\d+\.\d+\.\d+", net.version)
+    assert int(net.channel) >= 394802
+    assert not inventory.warnings
 
 
 LIST = """
@@ -335,6 +342,46 @@ def test_store_prunes_old_responses(
     store.put("https://example.org/new", b"3")
     store.prune(50, keep="https://example.org/rss#")
     assert store.bodies("https://example.org/") == [b"3", b"2"]
+    store.close()
+
+
+def test_store_packs_responses(tmp_path: Path) -> None:
+    path = tmp_path / "feeds.db"
+    store = Store(path)
+    body = b"same text " * 100_000
+    store.put("https://example.org", body)
+    assert store.get("https://example.org") == body
+    store.close()
+    assert path.stat().st_size < 100_000
+
+
+def test_store_packs_old_responses(tmp_path: Path) -> None:
+    # 압축하지 않고 저장하던 때의 파일도 읽고, 정리할 때 크기를 줄인다.
+    path = tmp_path / "feeds.db"
+    Store(path).close()
+    body = b"same text " * 100_000
+    with sqlite3.connect(path) as db:
+        rows = [("https://example.org/rss#1", body, 0.0), ("x", b"", time.time())]
+        db.executemany("INSERT INTO responses VALUES (?, ?, ?)", rows)
+    db.close()
+    store = Store(path)
+    assert store.get("https://example.org/rss#1") == body
+    for _ in range(2):
+        store.prune(50, keep="https://example.org/rss#")
+        assert store.bodies("https://example.org/") == [body]
+        assert store.get("x") == b""
+    store.close()
+    assert path.stat().st_size < 100_000
+
+
+def test_damaged_response_is_fetched_again(tmp_path: Path) -> None:
+    store = Store(tmp_path / "feeds.db")
+    with sqlite3.connect(tmp_path / "feeds.db") as db:
+        row = ("https://example.org", b"\x00zlibdamaged", time.time())
+        db.execute("INSERT INTO responses VALUES (?, ?, ?)", row)
+    db.close()
+    with fetcher(store, 200, b"good") as source:
+        assert source.get("https://example.org", max_age=60, parse=good) == b"good"
     store.close()
 
 
