@@ -25,6 +25,8 @@ from kisa_secmatch.models import Evidence, Finding, Notice, Outcome, Status, Ver
 # 나와야 한다. 나오지 않으면 Grype에 이 배포판의 자료가 없는 것이다.
 _PROBE = "openssl"
 _PROBE_ID = "kisa-secmatch-probe"
+# Grype가 배포판의 자료를 부르는 이름. 나머지는 Red Hat의 자료(rhel)를 쓴다.
+_PROVIDERS = {"ubuntu": "ubuntu", "debian": "debian"}
 
 _CVE = re.compile(r"CVE-\d{4}-\d{4,7}")
 # "패키지 순서"나 "패키지 순서:물어본 범위:번호"
@@ -116,6 +118,9 @@ def _questions(target: Target, kernel: Kernel) -> Iterable[tuple[Scope, str]]:
         yield Scope.STREAM, target.name
     elif target.source in UNCOMPARED:
         yield Scope.ANY, target.name
+        if target.source is Source.UNVERIFIED:
+            for name in _siblings(target.name):
+                yield Scope.ANY, name
     elif _is_asked(target):
         # 저장소에 있는 deb는 지원 중이다. rpm은 지원이 끝난 모듈일 수 있다.
         yield Scope.STREAM, target.name
@@ -395,7 +400,7 @@ def _finding(
 def _unsure_reason(match: Match) -> str:
     target = match.target
     if target.source is Source.UNVERIFIED:
-        return "이 배포판은 버전을 비교하지 않음. 배포판의 보안 공지를 확인해야 함"
+        return "자료와 버전을 비교할 수 없는 패키지임. 배포판의 보안 공지를 확인해야 함"
     if target.source is Source.OTHER:
         if match.by_version and match.fixed and not target.package.origin:
             return (
@@ -416,7 +421,9 @@ def _unsure_reason(match: Match) -> str:
 _PRODUCT_NAMES = {
     "apache2": "apache http",
     "httpd": "apache http",
-    "kernel": "linux kernel",
+    **dict.fromkeys(
+        ("kernel", "kernel-lt", "kernel-ml", "kernel-rt", "kernel-uek"), "linux kernel"
+    ),
     "nodejs": "node.js",
 }
 # 앞부분만 같으면 되는 것.
@@ -425,10 +432,12 @@ _PRODUCT_PREFIXES = {
     "docker-ce": "docker",
     "gitlab": "gitlab",
     "google-chrome": "chrome",
-    "java-": "java se",
-    "kernel-": "linux kernel",
+    "java-1": "java se",
+    "java-2": "java se",
     "kube": "kubernetes",
+    "mariadb": "mariadb",
     "mongodb": "mongodb",
+    "mysql-community": "mysql",
 }
 # 여러 버전을 함께 설치하려고 이름을 바꾼 패키지: php74-php, rh-php73-php
 _COLLECTION = re.compile(r"(?:rh-)?([a-z]+)\d[\d.]*-(\1(?![a-z]).*)", re.ASCII)
@@ -479,34 +488,73 @@ def notices_by_name(
     return results
 
 
-def absent_cves(
-    targets: Iterable[Target],
-    kernel: Kernel,
-    notices: Iterable[Notice],
-    matches: Iterable[Match],
-) -> list[str]:
-    """KISA 공지에는 있지만 배포판 자료에 없는 취약점을 찾는다.
+@dataclass(frozen=True)
+class Mention:
+    """배포판 패키지와 이름이 같은 제품의 KISA 공지에 나온 취약점."""
 
-    Grype는 영향이 없는 취약점과 자료에서 빠진 취약점을 구분해 주지 않는다. 알려진
-    취약점을 모두 물어본 rpm 패키지와 커널만 확인한다.
-    """
+    target: Target
+    cve: str
+
+
+def find_mentions(
+    targets: Iterable[Target], kernel: Kernel, notices: Iterable[Notice]
+) -> list[Mention]:
+    """자료에 기록이 있는지 따로 확인할 취약점을 모은다."""
     notices = list(notices)
-    seen: dict[str, set[str]] = {}
-    for match in matches:
-        seen.setdefault(match.target.name, set()).add(match.cve)
-    names = {
-        target.name
-        for target in targets
-        if target.name in seen
-        and target.source not in UNCOMPARED
-        and (target.package.kind == "rpm" or target.name == kernel.name)
-    }
-    return sorted(
-        f"{name} {cve}"
-        for name in names
-        for _, cves in _same_product("kernel" if name == kernel.name else name, notices)
-        for cve in cves - seen[name]
-    )
+    chosen = {_key(item): item for item in targets if item.source not in UNCOMPARED}
+    found = {}
+    for target in chosen.values():
+        name = "kernel" if target.name == kernel.name else target.name
+        for _, cves in _same_product(name, notices):
+            found.update(dict.fromkeys(Mention(target, cve) for cve in sorted(cves)))
+    return list(found)
+
+
+def read_records(body: bytes) -> dict[str, set[str]]:
+    """취약점마다 기록이 있는 자료의 이름(rhel, debian)을 읽는다.
+
+    Raises:
+        LinuxError: 형식이 예상과 다를 때.
+    """
+    records: dict[str, set[str]] = {}
+    try:
+        for item in json.loads(body):
+            records.setdefault(str(item["id"]), set()).add(str(item["provider"]))
+    except (ValueError, KeyError, TypeError) as error:
+        raise LinuxError(
+            f"Grype 조회 결과의 형식이 예상과 다릅니다: {error}"
+        ) from error
+    return records
+
+
+def missing_records(
+    system: LinuxInfo,
+    mentions: Iterable[Mention],
+    records: Mapping[str, set[str]],
+    notices: Mapping[str, Sequence[Notice]],
+    exploited: set[str],
+) -> list[Finding]:
+    """배포판 자료에 기록이 없는 취약점을 "확인 필요"로 바꾼다.
+
+    Grype는 자료에서 빠진 취약점을 영향이 없는 취약점과 똑같이 결과에서 뺀다.
+    """
+    provider = _PROVIDERS.get(system.id, "rhel")
+    return [
+        Finding(
+            product=item.target.name,
+            installed=item.target.version,
+            cve=item.cve,
+            verdict=Verdict.CHECK,
+            reason="배포판 자료에 이 취약점의 기록이 없음. "
+            "배포판의 보안 공지를 확인해야 함",
+            evidence=(),
+            notices=tuple(notices.get(item.cve, ())),
+            exploited=item.cve in exploited,
+            packaging=item.target.package.kind,
+        )
+        for item in mentions
+        if provider not in records.get(item.cve, set())
+    ]
 
 
 def _is_asked(target: Target) -> bool:
@@ -526,6 +574,7 @@ def _same_product(
 
 
 def _product_pattern(name: str) -> re.Pattern[str]:
+    name = name.lower()
     if match := _COLLECTION.fullmatch(name):
         name = match.group(2)
     # "postgresql-17", "php8.3"에서 버전을 뺀다.

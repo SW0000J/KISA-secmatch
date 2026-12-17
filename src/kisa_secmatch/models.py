@@ -114,5 +114,3 @@ class Coverage:
     # KISA 공지에 없어 자세히 보여 주지 않는 Linux 취약점의 수와 그중 고칠 수 있는 수.
     other: int = 0
     other_fixable: int = 0
-    # KISA 공지에는 있지만 배포판 자료에 없는 rpm 패키지와 커널의 취약점. "이름 CVE" 형식.
-    absent: list[str] = field(default_factory=list)

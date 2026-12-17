@@ -16,6 +16,7 @@ from kisa_secmatch.judge.linux import (
     LinuxError,
     Report,
     Scope,
+    read_records,
     read_report,
     to_findings,
     to_sbom,
@@ -132,6 +133,13 @@ def test_external_package_is_found_without_version(grype: Grype) -> None:
     matches = judge(grype, DEBIAN, nginx).matches
     assert matches
     assert {match.target.source for match in matches} == {Source.OTHER}
+
+
+def test_record_is_found_for_each_distribution(grype: Grype) -> None:
+    # 뒤의 번호는 쓰이지 않는다.
+    records = read_records(grype.search(["CVE-2022-3602", "CVE-2099-99999"]))
+    assert {"rhel", "debian", "ubuntu"} <= records["CVE-2022-3602"]
+    assert set(records) == {"CVE-2022-3602"}
 
 
 def test_unknown_distribution_is_error(grype: Grype) -> None:

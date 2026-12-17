@@ -56,13 +56,13 @@ Linux 판정에는 외부 프로그램 [Grype](https://github.com/anchore/grype)
 | 배포판 | 점검 |
 |---|---|
 | Ubuntu, Debian, Rocky | 배포판의 공식 보안 자료와 항목별로 대조해 확인함 (Ubuntu 커널은 제외) |
-| RHEL, AlmaLinux | Rocky와 같은 Red Hat 자료로 비교. 이 배포판의 공식 자료와 대조하지는 않음 |
-| Oracle Linux, Amazon Linux, Fedora, CentOS | 버전을 비교하지 않음. KISA 공지에 나온 제품은 이미 고친 것도 "확인 필요"로 표시 |
+| RHEL, AlmaLinux | Rocky와 같은 Red Hat 자료로 비교. 이 배포판의 공식 자료와 대조하지는 않음. AlmaLinux의 모듈은 빌드 번호가 달라 "확인 필요"로 표시 |
+| Oracle Linux, Amazon Linux, Fedora, CentOS | 버전을 비교하지 않음. 관련된 취약점을 찾으면 이미 고친 것도 "확인 필요"로 표시하며, 찾지 못하는 것도 있음 |
 | openSUSE, Alpine 등 | 지원하지 않음. 수집할 때 알리고 멈춤 |
 
 지원이 끝난 버전(Rocky 8의 PHP 8.0 모듈, Rocky 9의 Java 11 등)은 취약해도 배포판 자료에 나오지 않으므로 "확인 필요"로 표시합니다.
 
-KISA 공지에는 있지만 배포판 자료에 없는 커널과 rpm 패키지의 취약점은 결과 화면 아래쪽에 목록으로 보여 줍니다. 영향이 없는 것인지 자료에서 빠진 것인지 구분할 수 없습니다.
+KISA 공지에 나온 취약점의 기록이 배포판 자료에 아예 없으면 같은 이름의 패키지를 "확인 필요"로 표시합니다.
 
 배포판이 아닌 곳(nginx.org, PPA, EPEL 등)에서 받은 패키지는 버전을 비교하지 못합니다. KISA 공지에 나온 제품이면 "확인 필요"로 알려 주므로 공지의 버전과 직접 비교하세요.
 

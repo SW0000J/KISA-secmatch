@@ -4,7 +4,7 @@ import argparse
 import io
 import sys
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -19,7 +19,7 @@ from kisa_secmatch.inventory import (
 )
 from kisa_secmatch.models import Verdict
 from kisa_secmatch.report import group, render
-from kisa_secmatch.scan import Result, Scanner
+from kisa_secmatch.scan import PackageJudge, Result, Scanner
 from kisa_secmatch.store import Store
 
 _SCRIPT = "collector/windows/kisa-sec-collect.ps1"
@@ -107,7 +107,7 @@ def _scan(args: argparse.Namespace) -> int:
     return 0
 
 
-def _prepare_grype(data: Path, *, install: bool) -> Callable[[bytes], bytes]:
+def _prepare_grype(data: Path, *, install: bool) -> PackageJudge:
     """Grype로 판정하는 함수를 만든다. 동의 없이 외부 프로그램을 받지 않는다."""
     grype = Grype(data / "grype")
     if install:
@@ -119,11 +119,11 @@ def _prepare_grype(data: Path, *, install: bool) -> Callable[[bytes], bytes]:
             "--install-grype를 붙여 다시 실행하면 공식 배포 파일을 받습니다."
         )
 
-    def judge(packages: bytes) -> bytes:
+    def judge(packages: bytes, cves: Sequence[str]) -> tuple[bytes, bytes]:
         print("취약점 자료 받기 (약 220MB, 점검이 끝나면 지움)")
         try:
             grype.update()
-            return grype.scan(packages)
+            return grype.scan(packages), grype.search(cves)
         finally:
             if not grype.remove_database():
                 print(f"주의: 취약점 자료를 지우지 못했습니다: {data / 'grype' / 'db'}")
@@ -150,10 +150,6 @@ def _summary(result: Result) -> None:
     for item in group(result.findings, Verdict.CHECK):
         print(f"  {item.product} {item.installed} ({len(item.findings)}건)")
     print(f"비교하지 못한 프로그램 {len(result.coverage.unmapped)}개")
-    if absent := result.coverage.absent:
-        print(
-            f"배포판 자료에 없어 판정하지 못한 취약점 {len(absent)}건 (결과 화면 참고)"
-        )
     for note in result.coverage.notes:
         print(f"참고: {note}")
     for error in result.coverage.errors:

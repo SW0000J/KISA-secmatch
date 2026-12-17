@@ -5,7 +5,7 @@ Grype가 오류 없이 "0건"을 돌려주는 경우에 취약한 패키지가 �
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -18,15 +18,18 @@ from kisa_secmatch.grype import GrypeError
 from kisa_secmatch.inventory import Inventory, LinuxInfo, Package, parse_inventory
 from kisa_secmatch.judge.linux import (
     LinuxError,
+    Mention,
+    missing_records,
+    read_records,
     read_report,
     to_findings,
     to_sbom,
 )
-from kisa_secmatch.judge.linux_packages import Source, select
+from kisa_secmatch.judge.linux_packages import Source, Target, select
 from kisa_secmatch.judge.package_versions import compare_deb, compare_rpm, highest
 from kisa_secmatch.models import Finding, Notice, Verdict
 from kisa_secmatch.report import Step, group, render
-from kisa_secmatch.scan import Result, Scanner
+from kisa_secmatch.scan import PackageJudge, Result, Scanner
 from kisa_secmatch.store import Store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -199,6 +202,24 @@ def test_rpm_source(
             ("linux-6.12", "6.12.30-1~deb12u1"),
         ),
         (
+            LinuxInfo("ol", "9.5", "5.15.0-300.163.18.el9uek.x86_64", "", ""),
+            rpm(
+                "kernel-uek-core",
+                "0:5.15.0-300.163.18.el9uek",
+                "kernel-uek-5.15.0-300.163.18.el9uek.src.rpm",
+            ),
+            ("kernel-uek", "5.15.0-300.163.18.el9uek"),
+        ),
+        (
+            LinuxInfo("amzn", "2023", "6.12.25-32.101.amzn2023.x86_64", "", ""),
+            rpm(
+                "kernel6.12",
+                "0:6.12.25-32.101.amzn2023",
+                "kernel6.12-6.12.25-32.101.amzn2023.src.rpm",
+            ),
+            ("kernel6.12", "6.12.25-32.101.amzn2023"),
+        ),
+        (
             LinuxInfo("rocky", "9.5", "5.14.0-503.el9.x86_64+rt", "", ""),
             rpm("kernel-rt-core", "0:5.14.0-503.el9", "kernel-5.14.0-503.el9.src.rpm"),
             ("kernel", "5.14.0-503.el9"),
@@ -283,8 +304,13 @@ class FakeGrype:
         self.change: Callable[[dict[str, Any]], Any] = lambda document: document
         self.alerts: list[Any] = []
         self.packages: list[dict[str, Any]] = []
+        # 취약점의 기록이 있는 자료와 조회한 취약점
+        self.records = {"ubuntu", "debian", "rhel"}
+        self.asked: list[str] = []
 
-    def __call__(self, body: bytes) -> bytes:
+    def __call__(self, body: bytes, cves: Sequence[str]) -> tuple[bytes, bytes]:
+        self.asked = list(cves)
+        records = [{"id": cve, "provider": p} for cve in cves for p in self.records]
         self.packages = json.loads(body)["artifacts"]
         matches = []
         for item in self.packages:
@@ -305,7 +331,8 @@ class FakeGrype:
             "alertsByPackage": self.alerts,
             "descriptor": {"db": {"status": {"built": "2026-12-16T00:00:00Z"}}},
         }
-        return json.dumps(self.change(document)).encode()
+        result = json.dumps(self.change(document)).encode()
+        return result, json.dumps(records).encode()
 
 
 def match(key: str, cve: str, fixed: str, related: str = "") -> dict[str, Any]:
@@ -347,7 +374,7 @@ def site(request: httpx.Request) -> httpx.Response:
 
 def scan(
     tmp_path: Path,
-    grype: Callable[[bytes], bytes] | None,
+    grype: PackageJudge | None,
     *packages: Package,
     system: LinuxInfo = UBUNTU,
     answer: Callable[[httpx.Request], httpx.Response] = site,
@@ -489,7 +516,7 @@ def test_changed_result_format_is_not_safe(
 
 
 def test_failed_grype_is_not_safe(tmp_path: Path) -> None:
-    def fail(body: bytes) -> bytes:
+    def fail(body: bytes, cves: Sequence[str]) -> tuple[bytes, bytes]:
         raise GrypeError("실패")
 
     for grype in (fail, None):
@@ -537,6 +564,12 @@ def test_kernel_without_data_needs_check(tmp_path: Path) -> None:
         ("httpd24-httpd", "Apache HTTP Server", True),
         ("nginx-plus", "NGINX Plus", True),
         ("kernel-lt", "Linux Kernel", True),
+        ("java-17-amazon-corretto", "Java SE", True),
+        ("mysql-community", "MySQL Server", True),
+        ("MariaDB-server", "MariaDB", True),
+        # 빌드에 쓰는 파일이며 커널이나 Java가 아니다.
+        ("kernel-srpm-macros", "Linux Kernel", False),
+        ("java-atk-wrapper", "Java SE", False),
         ("nodejs", "Node.js Driver", False),
         ("nodejs-packaging", "Node.js", False),
         ("python3-redis", "Redis", False),
@@ -652,9 +685,9 @@ def test_extended_support_is_passed(
 ) -> None:
     sent: list[dict[str, Any]] = []
 
-    def grype(body: bytes) -> bytes:
+    def grype(body: bytes, cves: Sequence[str]) -> tuple[bytes, bytes]:
         sent.append(json.loads(body)["distro"])
-        return FakeGrype()(body)
+        return FakeGrype()(body, cves)
 
     scan(tmp_path, grype, deb("bash", origin=origin), KERNEL)
     assert sent[0]["extendedSupport"] is expected
@@ -820,6 +853,27 @@ def test_unverified_distribution_is_explained(tmp_path: Path) -> None:
     assert ["비교하지 않는 배포판" in text for text in result.coverage.errors] == [True]
 
 
+def test_almalinux_modules_are_not_compared() -> None:
+    # 모듈의 빌드 번호가 Red Hat보다 작아 최신 버전도 취약한 것으로 나온다.
+    data = {"php:8.0": {NEW: "8.0.30-2.el8"}}
+    days = notice("2026-11-01", NEW)
+    assert judge_module("php:8.0:1:a", data, days, system=ALMA) == [
+        (NEW, Verdict.CHECK)
+    ]
+    data = {"": {NEW: "8.0.30-2.el8"}}
+    assert judge_module("", data, days, system=ALMA) == [(NEW, Verdict.AFFECTED)]
+
+
+def test_almalinux_with_modules_has_no_distribution_error(tmp_path: Path) -> None:
+    packages = [
+        rpm("glibc", "0:1-1", "glibc-1-1.src.rpm", vendor="AlmaLinux"),
+        rpm("php", "0:8-1", "php-8-1.src.rpm", vendor="AlmaLinux", module="php:8.2:1"),
+    ]
+    result = scan(tmp_path, FakeGrype(), *packages, system=ALMA)
+    assert not result.coverage.errors
+    assert result.coverage.unmapped == ["php 0:8-1"]
+
+
 # 이름에 버전이 든 패키지
 
 
@@ -869,6 +923,17 @@ def test_ended_numbered_package_needs_check(name: str, next_name: str) -> None:
     assert [item for item in found if item[1] == NEW] == expected
 
 
+def test_unverified_distribution_asks_next_version() -> None:
+    vendor = "Oracle America"
+    packages = [
+        rpm(name, "0:1-1", f"{name}-1-1.src.rpm", vendor=vendor)
+        for name in ("glibc", "dotnet6.0")
+    ]
+    targets, kernel = select(ORACLE, packages)
+    items = json.loads(to_sbom(ORACLE, targets, kernel))["artifacts"]
+    assert "dotnet10.0" in {item["name"] for item in items}
+
+
 def test_supported_numbered_package_ignores_next_version() -> None:
     data = {"java-17-openjdk": {NEW: "1.0-1"}, "java-21-openjdk": {NEWER: "2.0-1"}}
     assert not judge_names("java-17-openjdk", data, notice("2026-11-01", NEW, NEWER))
@@ -902,33 +967,64 @@ def test_distribution_package_with_data_is_not_linked_by_name(tmp_path: Path) ->
         assert not scan(tmp_path, grype, package, KERNEL, answer=answer).findings
 
 
-def test_kernel_cve_missing_from_data_is_listed(tmp_path: Path) -> None:
-    # 영향이 없는지 자료에서 빠졌는지 알 수 없으므로 숨기지 않는다.
-    answer = notice_site("Linux Kernel")
-    result = scan(tmp_path, FakeGrype(), deb("bash"), KERNEL, answer=answer)
-    assert result.coverage.absent == [f"linux {CVE}"]
-    assert f"<li>linux {CVE}</li>" in render(result, datetime.now(UTC))
-    grype = FakeGrype(linux=(CVE, "6.8.0-51.52"))
-    result = scan(tmp_path, grype, deb("bash"), KERNEL, answer=answer)
-    assert not result.coverage.absent
-
-
-def test_kernel_with_other_name_is_matched_to_linux_notice(tmp_path: Path) -> None:
-    system = LinuxInfo("ubuntu", "22.04", "6.8.0-51-generic", "x86_64", "Ubuntu")
-    name = "linux-hwe-6.8"
-    kernel = deb("linux-modules-6.8.0-51-generic", "6.8.0-51.52", source=name)
-    grype = FakeGrype(**{name: ("CVE-2020-0001", "6.8.0-1.1")})
-    answer = notice_site("Linux Kernel")
-    result = scan(tmp_path, grype, kernel, system=system, answer=answer)
-    assert result.coverage.absent == [f"{name} {CVE}"]
-
-
-def test_rpm_cve_missing_from_data_is_listed(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("system", "packages", "product", "name"),
+    [
+        (UBUNTU, [KERNEL], "Linux Kernel", "linux"),
+        (
+            LinuxInfo("ubuntu", "22.04", "6.8.0-51-generic", "x86_64", "Ubuntu"),
+            [deb(KERNEL.name, KERNEL.version, source="linux-hwe-6.8")],
+            "Linux Kernel",
+            "linux-hwe-6.8",
+        ),
+        (UBUNTU, [KERNEL, deb("php8.3-fpm", source="php8.3")], "PHP", "php8.3"),
+        (
+            ROCKY,
+            [rpm("httpd-core", "0:2.4-9", "httpd-2.4-9.src.rpm")],
+            "Apache HTTP Server",
+            "httpd",
+        ),
+    ],
+)
+def test_cve_without_record_needs_check(
+    tmp_path: Path, system: LinuxInfo, packages: list[Package], product: str, name: str
+) -> None:
+    # 자료에서 빠진 취약점도 Grype의 결과에는 영향이 없는 것처럼 나오지 않는다.
+    answer = notice_site(product)
     grype = FakeGrype(httpd=("CVE-2020-0001", "2.4-9"))
-    package = rpm("httpd-core", "0:2.4-9", "httpd-2.4-9.src.rpm")
-    answer = notice_site("Apache HTTP Server")
-    result = scan(tmp_path, grype, package, system=ROCKY, answer=answer)
-    assert result.coverage.absent == [f"httpd {CVE}"]
+    result = scan(tmp_path, grype, *packages, system=system, answer=answer)
+    assert name not in {finding.product for finding in result.findings}
+    assert grype.asked == [CVE]
+    grype.records = {"nvd", "suse"}
+    result = scan(tmp_path, grype, *packages, system=system, answer=answer)
+    found = [item for item in result.findings if item.product == name]
+    assert [(item.cve, item.verdict) for item in found] == [(CVE, Verdict.CHECK)]
+    assert found[0].notices and "기록이 없음" in found[0].reason
+
+
+@pytest.mark.parametrize(
+    ("system", "provider"),
+    [(UBUNTU, "ubuntu"), (DEBIAN, "debian"), (ROCKY, "rhel"), (ALMA, "rhel")],
+)
+def test_record_of_own_distribution_is_used(system: LinuxInfo, provider: str) -> None:
+    target = Target(deb("php8.3"), Source.DISTRO, "php8.3", "1")
+    mentions, notices = [Mention(target, NEW)], {NEW: [notice("2026-11-01", NEW)]}
+    for name in ("ubuntu", "debian", "rhel", "nvd"):
+        found = missing_records(system, mentions, {NEW: {name}}, notices, {NEW})
+        assert [item.exploited for item in found] == [True] * (name != provider)
+
+
+def test_external_package_is_not_searched_for_record(tmp_path: Path) -> None:
+    grype = FakeGrype()
+    nginx = deb("nginx", "8.0", origin="nginx/stable/noble", vendor="N <n@f5.com>")
+    scan(tmp_path, grype, nginx, KERNEL, answer=notice_site("nginx"))
+    assert grype.asked == []
+
+
+@pytest.mark.parametrize("body", [b"{}x", b"null", b"[1]", b'[{"id": "CVE-2026-1"}]'])
+def test_changed_record_format_is_error(body: bytes) -> None:
+    with pytest.raises(LinuxError, match="형식"):
+        read_records(body)
 
 
 @pytest.mark.parametrize("key", ["-1", "0:9:0", "0:1", "0:1:0:0", "a", "1 ", "٠"])

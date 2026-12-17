@@ -1,6 +1,6 @@
 """자료를 모아 설치 목록 전체를 판정한다."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -20,9 +20,11 @@ from kisa_secmatch.judge.apps import (
 )
 from kisa_secmatch.judge.linux import (
     LinuxError,
-    absent_cves,
     count_others,
+    find_mentions,
+    missing_records,
     notices_by_name,
+    read_records,
     read_report,
     to_findings,
     to_sbom,
@@ -77,6 +79,10 @@ class Result:
         return isinstance(self.inventory.system, LinuxInfo)
 
 
+# 패키지 목록과 취약점 번호를 받아, 판정 결과와 취약점별 기록을 JSON으로 돌려준다.
+PackageJudge = Callable[[bytes, Sequence[str]], tuple[bytes, bytes]]
+
+
 class Scanner:
     """자료 수집 실패를 기록하면서 판정을 계속한다."""
 
@@ -84,14 +90,15 @@ class Scanner:
         self,
         fetcher: Fetcher,
         progress: Callable[[str], None],
-        grype: Callable[[bytes], bytes] | None = None,
+        grype: PackageJudge | None = None,
     ) -> None:
         """스캐너를 준비한다.
 
         Args:
             fetcher: 외부 자료를 받는 수집기.
             progress: 진행 상황 문구를 받는 함수.
-            grype: Linux 패키지 목록을 판정하는 함수. Linux 결과에만 쓴다.
+            grype: 패키지 목록을 판정하고, 취약점마다 자료에 기록이 있는지 조회하는
+                함수. Linux 결과에만 쓴다.
         """
         self._fetcher = fetcher
         self._grype = grype
@@ -166,13 +173,16 @@ class Scanner:
         try:
             if self._grype is None:
                 raise GrypeError("Grype가 준비되지 않았습니다.")
-            body = self._grype(to_sbom(system, targets, kernel))
-            report = read_report(body, targets)
+            mentions = find_mentions(targets, kernel, notices)
+            cves = sorted({item.cve for item in mentions})
+            body, listing = self._grype(to_sbom(system, targets, kernel), cves)
+            report, records = read_report(body, targets), read_records(listing)
         except (GrypeError, LinuxError) as error:
             self._coverage.errors.append(str(error))
             return [(system.name, [_system_check(system, str(error))])]
         findings = to_findings(report.matches, known, self._kev)
         findings += notices_by_name(targets, notices, report.matches, findings)
+        findings += missing_records(system, mentions, records, known, self._kev)
         if not kernel.name:
             reason = f"실행 중인 커널({kernel.running})의 패키지를 찾지 못함"
             findings.append(_system_check(system, reason))
@@ -189,19 +199,19 @@ class Scanner:
                 "지원이 끝난 배포판이라 커널을 비롯한 새 취약점이 자료에 없을 수 "
                 "있습니다. Ubuntu는 Ubuntu Pro에 수정 버전이 있을 수 있습니다."
             )
-        if any(item.source is Source.UNVERIFIED for item in targets):
+        sources = {item.source for item in targets}
+        if Source.UNVERIFIED in sources and Source.DISTRO not in sources:
             self._coverage.errors.append(
-                "이 도구가 버전을 비교하지 않는 배포판입니다. KISA 공지에 나온 제품은 "
-                "이미 고친 것도 확인 필요로 표시합니다."
+                "이 도구가 버전을 비교하지 않는 배포판입니다. 관련된 취약점을 찾으면 이미 "
+                "고친 것도 확인 필요로 표시하며, 찾지 못하는 취약점도 있습니다."
             )
-        elif all(item.source is not Source.DISTRO for item in targets):
+        elif Source.DISTRO not in sources:
             self._coverage.errors.append(
                 "배포판에서 받은 패키지를 하나도 확인하지 못했습니다. Ubuntu와 Debian에서 "
                 "패키지 목록이 비어 있으면 apt update를 한 뒤 다시 수집하세요."
             )
         other, fixable = count_others(report.matches, known)
         self._coverage.other, self._coverage.other_fixable = other, fixable
-        self._coverage.absent = absent_cves(targets, kernel, notices, report.matches)
         self._coverage.notes.append(f"Grype 취약점 자료 기준 시각: {report.built}")
         name = f"{system.name} 패키지 {len(targets) - len(outside)}개"
         return [(name, findings)]
