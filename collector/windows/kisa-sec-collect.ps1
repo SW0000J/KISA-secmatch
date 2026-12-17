@@ -5,7 +5,7 @@ param([Parameter(Mandatory = $true)][string]$OutFile)
 
 $ErrorActionPreference = 'Stop'
 $FormatVersion = '1'
-$CollectorVersion = '0.1.0'
+$CollectorVersion = '0.2.0'
 $ExitConfig = 2
 $ExitCollect = 3
 
@@ -65,6 +65,39 @@ function Add-AppRow([string]$Hive, [string]$View, [string]$Scope) {
     return $count
 }
 
+# An update raises the version of only some files, so the newest file shows the last update.
+function Get-NewestFileVersion([string]$Folder, [string]$Pattern) {
+    if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { return '' }
+    $versions = Get-ChildItem -LiteralPath $Folder -Filter '*.dll' -File |
+        ForEach-Object { $_.VersionInfo.FileVersionRaw } |
+        Where-Object { $_ -and $_.ToString() -match $Pattern }
+    $newest = $versions | Sort-Object -Descending | Select-Object -First 1
+    if ($newest) { return $newest.ToString() }
+    return ''
+}
+
+# The installed program list shows neither the Office update channel nor .NET Framework.
+function Add-OfficeRow {
+    $path = 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration'
+    if (-not (Test-Path -LiteralPath $path)) { return $false }
+    $office = Get-ItemProperty -LiteralPath $path
+    if (-not $office.VersionToReport) { throw 'Office version not found.' }
+    $channel = if ($office.UpdateChannel) { $office.UpdateChannel } else { $office.CDNBaseUrl }
+    Add-Row @('comp', 'office', $office.VersionToReport, ([string]$channel -split '/')[-1], $office.ProductReleaseIds)
+    return $true
+}
+
+function Add-NetFrameworkRow([string]$Kind, [string]$Key, [string]$Folder, [string]$Pattern) {
+    $path = "HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\$Key"
+    if (-not (Test-Path -LiteralPath $path)) { return $false }
+    $setup = Get-ItemProperty -LiteralPath $path
+    if ($setup.Install -ne 1) { return $false }
+    $version = Get-NewestFileVersion $Folder $Pattern
+    if (-not $version) { throw "$Kind files not found." }
+    Add-Row @('comp', $Kind, $version, $setup.Release, '')
+    return $true
+}
+
 try {
     $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     if (-not $os.CurrentBuild -or $null -eq $os.UBR) { throw 'Windows build number not found.' }
@@ -75,6 +108,19 @@ try {
     $total += Add-AppRow 'LocalMachine' 'Registry32' 'machine32'
     $total += Add-AppRow 'CurrentUser' 'Default' 'user'
     if ($total -eq 0) { throw 'No installed programs were found.' }
+
+    $runtime = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+    $oldRuntime = Join-Path (Split-Path -Parent $runtime.TrimEnd('\')) 'v2.0.50727'
+    $count = 0
+    $failed = 0
+    foreach ($add in @(
+            { Add-OfficeRow },
+            { Add-NetFrameworkRow 'net4' 'v4\Full' $runtime '^4\.([6-9]|\d\d)\.' },
+            { Add-NetFrameworkRow 'net35' 'v3.5' $oldRuntime '^2\.0\.50727\.' }
+        )) {
+        try { if (& $add) { $count++ } } catch { $failed++ }
+    }
+    Add-Row @('source', 'component', $count, $failed)
 
     try {
         $updates = @(Get-CimInstance -ClassName Win32_QuickFixEngineering | Where-Object { $_.HotFixID -match '^KB\d+$' })
