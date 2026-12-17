@@ -2,6 +2,7 @@
 
 import sqlite3
 import time
+import zlib
 from pathlib import Path
 
 _SCHEMA = """
@@ -11,6 +12,19 @@ CREATE TABLE IF NOT EXISTS responses (
     fetched_at REAL NOT NULL
 ) STRICT
 """
+# Microsoft의 월간 자료는 한 달에 30MB가 넘지만 압축하면 1MB쯤이다. 압축하지 않은 예전
+# 자료와 구분하려고 앞에 붙인다.
+_PACKED = b"\x00zlib"
+
+
+def _pack(body: bytes) -> bytes:
+    return _PACKED + zlib.compress(body)
+
+
+def _unpack(body: bytes) -> bytes:
+    if not body.startswith(_PACKED):
+        return body
+    return zlib.decompress(body[len(_PACKED) :])
 
 
 class Store:
@@ -29,14 +43,17 @@ class Store:
         ).fetchone()
         if row is None or (max_age is not None and time.time() - row[1] > max_age):
             return None
-        return bytes(row[0])
+        try:
+            return _unpack(bytes(row[0]))
+        except zlib.error:
+            return None  # 손상된 자료는 다시 받는다.
 
     def put(self, url: str, body: bytes) -> None:
         """응답을 보관한다."""
         with self._db:
             self._db.execute(
                 "INSERT OR REPLACE INTO responses VALUES (?, ?, ?)",
-                (url, body, time.time()),
+                (url, _pack(body), time.time()),
             )
 
     def bodies(self, prefix: str) -> list[bytes]:
@@ -45,7 +62,7 @@ class Store:
             "SELECT body FROM responses WHERE substr(url, 1, ?) = ? ORDER BY url",
             (len(prefix), prefix),
         )
-        return [bytes(row[0]) for row in rows]
+        return [_unpack(bytes(row[0])) for row in rows]
 
     def prune(self, max_age: float, keep: str) -> None:
         """``max_age``초 넘게 다시 받지 않은 응답을 지워 파일이 계속 커지지 않게 한다.
@@ -61,12 +78,28 @@ class Store:
                     " WHERE fetched_at < ? AND substr(url, 1, ?) != ?",
                     (time.time() - max_age, len(keep), keep),
                 ).rowcount
-            if removed:
+            if removed or self._pack_old():
                 self._db.execute("VACUUM")
         except sqlite3.OperationalError:
             pass  # 정리하지 못해도 점검에는 영향이 없다.
         finally:
             self._db.execute("PRAGMA busy_timeout = 30000")
+
+    def _pack_old(self) -> bool:
+        """압축하지 않고 저장한 예전 자료를 압축한다."""
+        rows = self._db.execute(
+            "SELECT url FROM responses WHERE substr(body, 1, ?) != ?",
+            (len(_PACKED), _PACKED),
+        ).fetchall()
+        with self._db:
+            for (url,) in rows:
+                query = "SELECT body FROM responses WHERE url = ?"
+                (body,) = self._db.execute(query, (url,)).fetchone()
+                self._db.execute(
+                    "UPDATE responses SET body = ? WHERE url = ?",
+                    (_pack(bytes(body)), url),
+                )
+        return bool(rows)
 
     def close(self) -> None:
         """DB를 닫는다."""
