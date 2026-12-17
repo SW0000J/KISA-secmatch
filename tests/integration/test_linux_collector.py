@@ -29,6 +29,13 @@ RPM = {
     "rocky 9": "rockylinux/rockylinux:9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4",
     "rocky 10": "rockylinux/rockylinux:10@sha256:d24beedc58f79b9e0e9289fedaa4fcbcbe692b1438883a86f177fd7c51053ca8",
 }
+# 만든 곳의 이름을 코드에 적어 두지 않은 배포판.
+OTHER_RPM = {
+    "almalinux 8": "almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342",
+    "almalinux 9": "almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047",
+    "ol 9": "oraclelinux:9@sha256:0b039116701ac3103adcbb51a7489da51ed9f3e8f4ae4c66f65e9c6a3aa6994d",
+    "amzn 2023": "amazonlinux:2023@sha256:12e746b09180b77a55e59eff415133b76363a3353088c934bba86094cf96d8fb",
+}
 COLLECT = "sh /collector/kisa-sec-collect.sh /tmp/result.tsv && cat /tmp/result.tsv"
 # 설치 파일과 저장소를 직접 만들어 외부 저장소의 패키지를 설치한다.
 CHANGE_PACKAGES = r"""

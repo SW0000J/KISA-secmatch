@@ -97,7 +97,7 @@ def compare_build(installed: Build, fixed: Build) -> Verdict:
 
 - 시험은 Linux와 Windows Server에서 모두 통과해야 한다. **[자동]**
 - 시험은 `pytest`로 작성하고, 파일은 `tests/unit/test_<모듈>.py`에 둔다.
-- Linux 수집기와 Grype 판정은 Ubuntu, Debian, Rocky 컨테이너에서 실행해 확인한다. **[자동]** Docker가 있으면 `KISA_SEC_DOCKER=1`을 설정하고 `uv run pytest tests/integration`으로 직접 실행할 수 있다.
+- Linux 수집기와 Grype 판정은 Ubuntu, Debian, Rocky, AlmaLinux, Oracle Linux, Amazon Linux 컨테이너에서 실행해 확인한다. **[자동]** Docker가 있으면 `KISA_SEC_DOCKER=1`을 설정하고 `uv run pytest tests/integration`으로 직접 실행할 수 있다.
 - 함수 이름은 `test_<대상>_<조건>_<결과>` 형식의 영어로 쓴다.
 - 버그를 고칠 때는 **고치기 전에 실패하는 시험**을 먼저 추가한다.
 - 판정 규칙에는 취약한 버전과 패치한 버전을 각각 1개 이상 넣는다.

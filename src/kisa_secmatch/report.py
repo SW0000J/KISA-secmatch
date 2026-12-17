@@ -37,7 +37,7 @@ class Group:
 
     @property
     def waiting(self) -> bool:
-        """배포판이 아직 고치지 않아 업데이트할 수 없는 패키지인지 확인한다."""
+        """배포판의 수정 버전이 없어 업데이트할 수 없는 패키지인지 확인한다."""
         return bool(self.findings[0].packaging) and not self.steps
 
     @property

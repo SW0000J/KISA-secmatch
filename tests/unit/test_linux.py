@@ -16,10 +16,10 @@ import pytest
 from kisa_secmatch.feeds.http import Fetcher
 from kisa_secmatch.grype import GrypeError
 from kisa_secmatch.inventory import Inventory, LinuxInfo, Package, parse_inventory
-from kisa_secmatch.judge.linux import to_sbom
+from kisa_secmatch.judge.linux import read_report, to_findings, to_sbom
 from kisa_secmatch.judge.linux_packages import Source, select
 from kisa_secmatch.judge.package_versions import compare_deb, compare_rpm, highest
-from kisa_secmatch.models import Finding, Verdict
+from kisa_secmatch.models import Finding, Notice, Verdict
 from kisa_secmatch.report import Step, group, render
 from kisa_secmatch.scan import Result, Scanner
 from kisa_secmatch.store import Store
@@ -28,6 +28,10 @@ ROOT = Path(__file__).resolve().parents[2]
 UBUNTU = LinuxInfo("ubuntu", "24.04", "6.8.0-51-generic", "x86_64", "Ubuntu 24.04 LTS")
 DEBIAN = LinuxInfo("debian", "12", "6.1.0-28-amd64", "x86_64", "Debian 12")
 ROCKY = LinuxInfo("rocky", "9.5", "5.14.0-503.14.1.el9_5.x86_64", "x86_64", "Rocky 9.5")
+ALMA = LinuxInfo("almalinux", "8.10", "", "x86_64", "AlmaLinux 8.10")
+ORACLE = LinuxInfo("ol", "9.5", "", "x86_64", "Oracle Linux Server 9.5")
+CENTOS = LinuxInfo("centos", "7", "", "x86_64", "CentOS Linux 7 (Core)")
+STREAM = LinuxInfo("centos", "9", "", "x86_64", "CentOS Stream 9")
 TEAM = "Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>"
 NOBLE = "Ubuntu/noble-security/noble"
 CVE = "CVE-2026-2000"
@@ -114,21 +118,44 @@ def test_debian_source(origin: str, expected: Source) -> None:
 
 
 @pytest.mark.parametrize(
-    ("system", "vendor", "expected"),
+    ("system", "base", "vendor", "expected"),
     [
-        (ROCKY, "Rocky", Source.DISTRO),
-        (ROCKY, "Rocky Enterprise Software Foundation", Source.DISTRO),
-        (ROCKY, "Fedora Project", Source.OTHER),
-        (ROCKY, "", Source.OTHER),
-        (LinuxInfo("centos", "9", "", "", ""), "CentOS", Source.OTHER),
+        (ROCKY, ["Rocky"], "Rocky", Source.DISTRO),
+        # Rocky 9에는 두 이름이 섞여 있다.
+        (
+            ROCKY,
+            ["Rocky Enterprise Software Foundation"],
+            "Rocky",
+            Source.DISTRO,
+        ),
+        (ROCKY, ["Rocky"], "Fedora Project", Source.OTHER),
+        (ROCKY, ["Rocky"], "", Source.OTHER),
+        (ROCKY, [""], "", Source.OTHER),
+        # 이름을 따로 적어 두지 않은 배포판
+        (ORACLE, ["Oracle America"], "Oracle America", Source.DISTRO),
+        (ORACLE, ["Oracle America"], "Fedora Project", Source.OTHER),
+        # AlmaLinux 8은 기본 패키지를 만든 곳이 둘이다.
+        (ALMA, ["AlmaLinux", "CloudLinux"], "AlmaLinux", Source.DISTRO),
+        (ALMA, ["AlmaLinux", "CloudLinux"], "CloudLinux", Source.DISTRO),
+        (ALMA, ["AlmaLinux", "CloudLinux"], "CentOS", Source.OTHER),
+        (ALMA, [], "AlmaLinux", Source.OTHER),
+        (CENTOS, ["CentOS"], "CentOS", Source.DISTRO),
+        (STREAM, ["CentOS"], "CentOS", Source.AHEAD),
+        (STREAM, ["CentOS"], "Fedora Project", Source.OTHER),
     ],
 )
-def test_rpm_source(system: LinuxInfo, vendor: str, expected: Source) -> None:
-    package = rpm(
-        "httpd", "0:2.4.57-5.el9", "httpd-2.4.57-5.el9.src.rpm", vendor=vendor
-    )
-    targets, _ = select(system, [package])
-    assert (targets[0].name, targets[0].source) == ("httpd", expected)
+def test_rpm_source(
+    system: LinuxInfo, base: list[str], vendor: str, expected: Source
+) -> None:
+    names = ("glibc", "basesystem")
+    packages = [
+        rpm(name, "0:1-1.el9", f"{name}-1-1.el9.src.rpm", vendor=maker)
+        for name, maker in zip(names, base, strict=False)
+    ]
+    source = "httpd-2.4.57-5.el9.src.rpm"
+    packages.append(rpm("httpd", "0:2.4.57-5.el9", source, vendor=vendor))
+    targets, _ = select(system, packages)
+    assert (targets[-1].name, targets[-1].source) == ("httpd", expected)
 
 
 # 커널
@@ -169,6 +196,24 @@ def test_rpm_source(system: LinuxInfo, vendor: str, expected: Source) -> None:
             LinuxInfo("rocky", "9.5", "5.14.0-503.el9.x86_64+rt", "", ""),
             rpm("kernel-rt-core", "0:5.14.0-503.el9", "kernel-5.14.0-503.el9.src.rpm"),
             ("kernel", "5.14.0-503.el9"),
+        ),
+        (
+            LinuxInfo("ol", "9.5", "5.15.0-300.163.18.el9uek.x86_64", "", ""),
+            rpm(
+                "kernel-uek-core",
+                "0:5.15.0-300.163.18.el9uek",
+                "kernel-uek-5.15.0-300.163.18.el9uek.src.rpm",
+            ),
+            ("kernel-uek", "5.15.0-300.163.18.el9uek"),
+        ),
+        (
+            LinuxInfo("amzn", "2023", "6.12.25-32.101.amzn2023.x86_64", "", ""),
+            rpm(
+                "kernel6.12",
+                "0:6.12.25-32.101.amzn2023",
+                "kernel6.12-6.12.25-32.101.amzn2023.src.rpm",
+            ),
+            ("kernel6.12", "6.12.25-32.101.amzn2023"),
         ),
         (UBUNTU, KERNEL, ("linux", "6.8.0-51.52")),
         (
@@ -395,7 +440,7 @@ def test_unfixed_package_is_affected(tmp_path: Path) -> None:
     assert verdicts(result) == [("bash", Verdict.AFFECTED, "")]
     page = render(result, datetime.now(UTC))
     assert "0개 제품에 업데이트가 필요합니다" in page
-    assert "배포판이 아직 고치지 않음" in page
+    assert "수정 버전이 아직 없음" in page
 
 
 @pytest.mark.parametrize("version", ["1.27.3-1~noble", "0.9-1~noble"])
@@ -627,12 +672,172 @@ def test_module_and_epoch_are_passed() -> None:
     inventory = parse_inventory(text)
     targets, kernel = select(ROCKY, inventory.packages)
     body = json.loads(to_sbom(ROCKY, targets, kernel))
-    probe, openssl, nodejs = body["artifacts"]
-    # 빈 문자열은 "모듈이 아님"이라는 뜻이라 모듈의 취약점이 빠진다.
-    assert probe["metadata"]["modularityLabel"] is None
-    assert openssl["metadata"]["epoch"] == 1
-    assert openssl["metadata"]["sourceRpm"] == "openssl-3.2.2-6.el9_5.src.rpm"
-    assert nodejs["metadata"]["modularityLabel"].startswith("nodejs:20:")
+    sent = {item["id"]: item["metadata"] for item in body["artifacts"]}
+    openssl, nodejs = sent["0"], sent["1"]
+    assert openssl["epoch"] == 1
+    assert openssl["sourceRpm"] == "openssl-3.2.2-6.el9_5.src.rpm"
+    assert nodejs["modularityLabel"].startswith("nodejs:20:")
+    # 빈 문자열은 "모듈이 아님", None은 "모든 모듈"이라는 뜻이다.
+    assert sent["kisa-secmatch-probe"]["modularityLabel"] is None
+    assert sent["0:stream"]["modularityLabel"] == ""
+    assert sent["1:stream"]["modularityLabel"] == nodejs["modularityLabel"]
+    assert sent["1:any"]["modularityLabel"] is None
+
+
+# 지원이 끝난 모듈. Red Hat 자료에는 지원 중인 모듈만 있다.
+
+OLD, NEW, NEWER = "CVE-2024-0001", "CVE-2026-0001", "CVE-2026-0002"
+
+
+def notice(day: str, *cves: str) -> Notice:
+    return Notice(day, "공지", "https://example.org", day, cves)
+
+
+def judge_module(
+    label: str, data: dict[str, dict[str, str]], *notices: Notice, **values: Any
+) -> list[tuple[str, Verdict]]:
+    """``data``는 {모듈: {CVE: 수정 버전}}이다. 자료처럼 다른 모듈은 무시한다."""
+    version = "8.0.30-1.el8"
+    package = rpm("php-fpm", f"0:{version}", f"php-{version}.src.rpm", module=label)
+    system = values.get("system", ROCKY)
+    base = rpm("glibc", "0:1-1", "glibc-1-1.src.rpm", vendor=package.vendor)
+    targets, kernel = select(system, [base, package])
+    matches = [match("kisa-secmatch-probe", "CVE-2000-0001", "1")]
+    for item in json.loads(to_sbom(system, targets, kernel))["artifacts"]:
+        metadata = item["metadata"]
+        if not metadata["sourceRpm"].startswith("php-"):
+            continue
+        asked = metadata["modularityLabel"]
+        for module, fixes in data.items():
+            if asked is not None and ":".join(asked.split(":")[:2]) != module:
+                continue
+            for cve, fixed in fixes.items():
+                if not fixed or compare_rpm(item["version"], fixed) < 0:
+                    matches.append(match(item["id"], cve, fixed))
+    status = {"db": {"status": {"built": ""}}}
+    body = json.dumps({"matches": matches, "descriptor": status}).encode()
+    known: dict[str, list[Notice]] = {}
+    for item in notices:
+        for cve in item.cves:
+            known.setdefault(cve, []).append(item)
+    found = to_findings(read_report(body, targets).matches, known, set())
+    return sorted((finding.cve, finding.verdict) for finding in found)
+
+
+@pytest.mark.parametrize("label", ["php:8.0:8080:abc", ""])
+def test_module_without_data_needs_check(label: str) -> None:
+    data = {"php:8.2": {NEW: "8.2.30-1.el8"}}
+    found = judge_module(label, data, notice("2026-11-01", NEW))
+    assert found == [(NEW, Verdict.CHECK)]
+
+
+def test_supported_module_is_compared_by_version() -> None:
+    data = {
+        "php:8.0": {NEW: "8.0.30-2.el8", NEWER: "8.0.30-1.el8"},
+        "php:8.2": {NEW: "8.2.30-1.el8", NEWER: "8.2.30-1.el8"},
+    }
+    found = judge_module("php:8.0:1:a", data, notice("2026-11-01", NEW, NEWER))
+    assert found == [(NEW, Verdict.AFFECTED)]
+
+
+@pytest.mark.parametrize(
+    ("listed", "days", "expected"),
+    [
+        # 같은 공지나 더 새 공지의 취약점이 자료에 있으면 지원 중이다.
+        (NEWER, ("2026-11-01", "2026-11-01"), False),
+        (NEWER, ("2026-11-01", "2026-12-01"), False),
+        # 자료가 끊긴 뒤에 나온 취약점
+        (NEWER, ("2026-12-01", "2026-11-01"), True),
+        # 새 공지에 오래된 취약점이 함께 실린 경우
+        (OLD, ("2026-11-01", "2026-11-01"), True),
+    ],
+)
+def test_module_support_is_judged_by_recent_data(
+    listed: str, days: tuple[str, str], expected: bool
+) -> None:
+    data = {
+        "php:8.0": {listed: "8.0.30-1.el8"},
+        "php:8.2": {listed: "8.2.30-1.el8", NEW: "8.2.30-1.el8"},
+    }
+    notices = notice(days[0], NEW), notice(days[1], listed)
+    found = judge_module("php:8.0:1:a", data, *notices)
+    assert found == [(NEW, Verdict.CHECK)] * expected
+
+
+def test_first_notice_decides_age() -> None:
+    # 예전 취약점을 새 공지에서 다시 언급해도 자료가 새로 나온 것은 아니다.
+    data = {
+        "php:8.0": {NEWER: "8.0.30-1.el8"},
+        "php:8.2": {NEW: "8.2.30-1.el8"},
+    }
+    days = notice("2026-10-01", NEWER), notice("2026-11-01", NEW, NEWER)
+    assert judge_module("php:8.0:1:a", data, *days) == [(NEW, Verdict.CHECK)]
+
+
+def test_centos_stream_is_never_compared_by_version() -> None:
+    # 고치지 않은 Stream 패키지가 RHEL의 수정 버전보다 높은 번호일 수 있다.
+    data = {"": {NEW: "8.0.30-1.el8", NEWER: "8.0.30-2.el8"}}
+    cves = notice("2026-11-01", NEW, NEWER)
+    found = judge_module("", data, cves, system=STREAM)
+    assert found == [(NEW, Verdict.CHECK), (NEWER, Verdict.CHECK)]
+
+
+def test_centos_stream_skips_other_modules() -> None:
+    data = {"": {NEW: ""}, "php:8.2": {NEW: "", NEWER: ""}}
+    cves = notice("2026-11-01", NEW, NEWER)
+    found = judge_module("", data, cves, system=STREAM)
+    assert found == [(NEW, Verdict.CHECK)]
+
+
+def test_centos_stream_without_findings_has_no_error(tmp_path: Path) -> None:
+    base = rpm("glibc", "0:1-1", "glibc-1-1.src.rpm", vendor="CentOS")
+    result = scan(tmp_path, FakeGrype(), base, system=STREAM)
+    assert not result.coverage.errors
+
+
+def test_leftover_package_is_linked_to_notice_by_name(tmp_path: Path) -> None:
+    # Debian 11에서 12로 올리면 php7.4가 남는다. Debian 12의 자료에는 이 이름이 없다.
+    old = deb("php7.4-fpm", "7.4.33-1", source="php7.4", origin="")
+    answer = notice_site("PHP 8.2")
+    result = scan(tmp_path, FakeGrype(), old, KERNEL, answer=answer)
+    assert verdicts(result) == [("php7.4", Verdict.CHECK, "")]
+    assert "배포판 자료에 없는 패키지" in result.findings[0].reason
+    # 이유가 하나면 접힌 표를 열지 않아도 보인다.
+    assert f"<p>{result.findings[0].reason}</p>" in render(result, datetime.now(UTC))
+
+
+def test_distribution_package_with_data_is_not_linked_by_name(tmp_path: Path) -> None:
+    answer = notice_site("PHP 8.2")
+    grype = FakeGrype(**{"php8.2": ("CVE-2020-0001", "8.2.1")})
+    for origin in (NOBLE, ""):
+        package = deb("php8.2-fpm", "8.2.5-1", source="php8.2", origin=origin)
+        assert not scan(tmp_path, grype, package, KERNEL, answer=answer).findings
+
+
+@pytest.mark.parametrize(("state", "expected"), [("fixed", True), ("not-fixed", False)])
+def test_data_with_only_fixed_is_explained(
+    tmp_path: Path, state: str, expected: bool
+) -> None:
+    def change(document: dict[str, Any]) -> dict[str, Any]:
+        for item in document["matches"]:
+            item["vulnerability"]["fix"]["state"] = "fixed"
+        document["matches"][-1]["vulnerability"]["fix"]["state"] = state
+        return document
+
+    grype = FakeGrype()
+    grype.change = change
+    result = scan(tmp_path, grype, deb("bash"), KERNEL)
+    noted = any("이미 고친 취약점만" in note for note in result.coverage.notes)
+    assert noted is expected
+
+
+def test_zero_epoch_is_hidden_like_rpm(tmp_path: Path) -> None:
+    source = "bash-5.1.8-6.el9.src.rpm"
+    for fixed, shown in (("0:5.1.8-9.el9", "5.1.8-9.el9"), ("1:5.1-1", "1:5.1-1")):
+        grype = FakeGrype(bash=(CVE, fixed))
+        package = rpm("bash", "0:5.1.8-6.el9", source)
+        result = scan(tmp_path, grype, package, system=ROCKY)
+        assert result.findings[0].fix == shown
 
 
 def test_steps_use_package_order(tmp_path: Path) -> None:

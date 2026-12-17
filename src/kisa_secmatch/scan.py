@@ -21,7 +21,7 @@ from kisa_secmatch.judge.apps import (
 from kisa_secmatch.judge.linux import (
     LinuxError,
     count_others,
-    external_notices,
+    notices_by_name,
     read_report,
     to_findings,
     to_sbom,
@@ -171,7 +171,7 @@ class Scanner:
             self._coverage.errors.append(str(error))
             return [(system.name, [_system_check(system, str(error))])]
         findings = to_findings(report.matches, known, self._kev)
-        findings += external_notices(targets, notices, findings)
+        findings += notices_by_name(targets, notices, report.matches, findings)
         if not kernel.name:
             reason = f"실행 중인 커널({kernel.running})의 패키지를 찾지 못함"
             findings.append(_system_check(system, reason))
@@ -188,13 +188,18 @@ class Scanner:
                 "지원이 끝난 배포판이라 커널을 비롯한 새 취약점이 자료에 없을 수 "
                 "있습니다. Ubuntu는 Ubuntu Pro에 수정 버전이 있을 수 있습니다."
             )
-        if all(item.source is not Source.DISTRO for item in targets):
+        if all(item.source in (Source.OTHER, Source.LIKELY) for item in targets):
             self._coverage.errors.append(
                 "배포판에서 받은 패키지를 하나도 확인하지 못했습니다. Ubuntu와 Debian에서 "
                 "패키지 목록이 비어 있으면 apt update를 한 뒤 다시 수집하세요."
             )
         other, fixable = count_others(report.matches, known)
         self._coverage.other, self._coverage.other_fixable = other, fixable
+        if report.fixed_only:
+            self._coverage.notes.append(
+                "이 배포판의 자료에는 이미 고친 취약점만 있습니다. 배포판이 아직 고치지 "
+                "않은 취약점은 나오지 않습니다."
+            )
         self._coverage.notes.append(f"Grype 취약점 자료 기준 시각: {report.built}")
         name = f"{system.name} 패키지 {len(targets) - len(outside)}개"
         return [(name, findings)]

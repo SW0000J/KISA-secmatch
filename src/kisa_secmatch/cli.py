@@ -143,7 +143,7 @@ def _summary(result: Result) -> None:
         if not item.steps:
             print("    자료에 수정 버전이 없음. 제조사의 최신 버전 확인")
     if waiting := [item for item in affected if item.waiting]:
-        print("배포판이 아직 고치지 않음")
+        print("수정 버전이 아직 없음")
         for item in waiting:
             print(f"  {item.product} {item.installed} ({len(item.findings)}건)")
     print("확인 필요")

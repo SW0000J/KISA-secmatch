@@ -8,13 +8,21 @@ import os
 from collections.abc import Iterator
 
 import pytest
-from test_linux_collector import DEB, RPM, collect_as_user
+from test_linux_collector import DEB, OTHER_RPM, RPM, collect_as_user
 
 from kisa_secmatch.grype import Grype
 from kisa_secmatch.inventory import LinuxInfo, Package
-from kisa_secmatch.judge.linux import LinuxError, Report, read_report, to_sbom
+from kisa_secmatch.judge.linux import (
+    LinuxError,
+    Report,
+    Scope,
+    read_report,
+    to_findings,
+    to_sbom,
+)
 from kisa_secmatch.judge.linux_packages import Source, select
 from kisa_secmatch.judge.package_versions import compare_deb, compare_rpm
+from kisa_secmatch.models import Notice, Verdict
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("KISA_SEC_DOCKER") != "1", reason="KISA_SEC_DOCKER=1일 때만 실행"
@@ -44,16 +52,16 @@ def deb(name: str, version: str, source: str, origin: str) -> Package:
     )
 
 
-@pytest.mark.parametrize("name", [*DEB, *RPM])
+@pytest.mark.parametrize("name", [*DEB, *RPM, *OTHER_RPM])
 def test_real_package_list_has_data(grype: Grype, name: str) -> None:
-    inventory = collect_as_user((DEB | RPM)[name])
+    inventory = collect_as_user((DEB | RPM | OTHER_RPM)[name])
     assert isinstance(inventory.system, LinuxInfo)
     matches = judge(grype, inventory.system, *inventory.packages).matches
     compare = compare_deb if name in DEB else compare_rpm
     for match in matches:
         if match.by_version and match.fixed:
             assert compare(match.target.version, match.fixed) < 0
-    if name in RPM:
+    if name not in DEB:
         targets, _ = select(inventory.system, inventory.packages)
         assert {target.source for target in targets} == {Source.DISTRO}
 
@@ -90,6 +98,30 @@ def test_external_module_packages_are_found(grype: Grype) -> None:
     values = ("x86_64", "nginx-1.28.0-1.el8.ngx.src.rpm", "", "", "nginx", "", "")
     nginx = Package("rpm", "nginx", "1:1.28.0-1.el8.ngx", *values)
     assert len(judge(grype, system, nginx).matches) > 20
+
+
+@pytest.mark.parametrize(
+    ("version", "label"),
+    [
+        # 지원이 끝나 Red Hat이 더는 자료를 내지 않는 버전
+        ("8", "php:8.0:8080020231019203806:cc342424"),
+        ("8", "postgresql:13:8090020240226072209:b46abd14"),
+        # Rocky 9의 기본 nodejs는 모듈이 아니다.
+        ("9", "nodejs"),
+    ],
+)
+def test_ended_version_needs_check(grype: Grype, version: str, label: str) -> None:
+    system = LinuxInfo("rocky", version, "", "x86_64", "Rocky")
+    name, module = label.split(":")[0], label if ":" in label else ""
+    release = f"99-1.el{version}"
+    values = ("x86_64", f"{name}-{release}.src.rpm", "", module, "Rocky", "", "")
+    package = Package("rpm", name, f"0:{release}", *values)
+    matches = judge(grype, system, package).matches
+    cves = {match.cve for match in matches if match.scope is Scope.ANY}
+    newest = max(cves, key=lambda cve: tuple(map(int, cve.split("-")[1:])))
+    known = {newest: [Notice("1", "", "", "2026-12-01", (newest,))]}
+    found = to_findings(matches, known, set())
+    assert [finding.verdict for finding in found] == [Verdict.CHECK]
 
 
 def test_external_package_is_found_without_version(grype: Grype) -> None:
