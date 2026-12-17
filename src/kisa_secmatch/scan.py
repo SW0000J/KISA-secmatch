@@ -20,13 +20,14 @@ from kisa_secmatch.judge.apps import (
 )
 from kisa_secmatch.judge.linux import (
     LinuxError,
+    absent_cves,
     count_others,
     notices_by_name,
     read_report,
     to_findings,
     to_sbom,
 )
-from kisa_secmatch.judge.linux_packages import Source, select
+from kisa_secmatch.judge.linux_packages import UNCOMPARED, Source, select
 from kisa_secmatch.judge.windows import judge_windows, msrc_product_name
 from kisa_secmatch.models import (
     Coverage,
@@ -157,7 +158,7 @@ class Scanner:
         for notice in notices:
             for cve in notice.cves:
                 known.setdefault(cve, []).append(notice)
-        outside = [item for item in targets if item.source is Source.OTHER]
+        outside = [item for item in targets if item.source in UNCOMPARED]
         self._coverage.unmapped = sorted(
             f"{item.package.name} {item.package.version}" for item in outside
         )
@@ -175,7 +176,7 @@ class Scanner:
         if not kernel.name:
             reason = f"실행 중인 커널({kernel.running})의 패키지를 찾지 못함"
             findings.append(_system_check(system, reason))
-        elif not report.kernel:
+        elif not report.knows(kernel.name):
             reason = f"실행 중인 커널({kernel.running})의 취약점 자료가 없음"
             findings.append(_system_check(system, reason))
         if kernel.name and kernel.others:
@@ -188,18 +189,19 @@ class Scanner:
                 "지원이 끝난 배포판이라 커널을 비롯한 새 취약점이 자료에 없을 수 "
                 "있습니다. Ubuntu는 Ubuntu Pro에 수정 버전이 있을 수 있습니다."
             )
-        if all(item.source in (Source.OTHER, Source.LIKELY) for item in targets):
+        if any(item.source is Source.UNVERIFIED for item in targets):
+            self._coverage.errors.append(
+                "이 도구가 버전을 비교하지 않는 배포판입니다. KISA 공지에 나온 제품은 "
+                "이미 고친 것도 확인 필요로 표시합니다."
+            )
+        elif all(item.source is not Source.DISTRO for item in targets):
             self._coverage.errors.append(
                 "배포판에서 받은 패키지를 하나도 확인하지 못했습니다. Ubuntu와 Debian에서 "
                 "패키지 목록이 비어 있으면 apt update를 한 뒤 다시 수집하세요."
             )
         other, fixable = count_others(report.matches, known)
         self._coverage.other, self._coverage.other_fixable = other, fixable
-        if report.fixed_only:
-            self._coverage.notes.append(
-                "이 배포판의 자료에는 이미 고친 취약점만 있습니다. 배포판이 아직 고치지 "
-                "않은 취약점은 나오지 않습니다."
-            )
+        self._coverage.absent = absent_cves(targets, kernel, notices, report.matches)
         self._coverage.notes.append(f"Grype 취약점 자료 기준 시각: {report.built}")
         name = f"{system.name} 패키지 {len(targets) - len(outside)}개"
         return [(name, findings)]

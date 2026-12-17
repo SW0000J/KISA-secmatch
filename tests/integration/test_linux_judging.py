@@ -63,7 +63,9 @@ def test_real_package_list_has_data(grype: Grype, name: str) -> None:
             assert compare(match.target.version, match.fixed) < 0
     if name not in DEB:
         targets, _ = select(inventory.system, inventory.packages)
-        assert {target.source for target in targets} == {Source.DISTRO}
+        compared = inventory.system.id in ("rocky", "almalinux")
+        expected = Source.DISTRO if compared else Source.UNVERIFIED
+        assert {target.source for target in targets} == {expected}
 
 
 @pytest.mark.parametrize(
@@ -81,7 +83,7 @@ def test_signed_kernel_is_found(
     origin = "Debian/stable-security/bookworm-security"
     kernel = deb(f"linux-image-{release}", version, source, origin)
     report = judge(grype, system, kernel)
-    assert report.kernel
+    assert report.knows("linux" if "6.1." in release else "linux-6.12")
     assert sum(match.by_version for match in report.matches) > 100
 
 
@@ -89,7 +91,7 @@ def test_unknown_kernel_kind_is_reported(grype: Grype) -> None:
     release = "6.1.0-9-custom"
     system = LinuxInfo("debian", "12", release, "x86_64", "Debian 12")
     kernel = deb(f"linux-image-{release}", "6.1.0-9", "linux-signed-custom", "")
-    assert not judge(grype, system, kernel).kernel
+    assert not judge(grype, system, kernel).knows("linux-custom")
 
 
 def test_external_module_packages_are_found(grype: Grype) -> None:
@@ -108,6 +110,7 @@ def test_external_module_packages_are_found(grype: Grype) -> None:
         ("8", "postgresql:13:8090020240226072209:b46abd14"),
         # Rocky 9의 기본 nodejs는 모듈이 아니다.
         ("9", "nodejs"),
+        ("9", "java-11-openjdk"),
     ],
 )
 def test_ended_version_needs_check(grype: Grype, version: str, label: str) -> None:

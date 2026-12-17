@@ -150,6 +150,10 @@ def _summary(result: Result) -> None:
     for item in group(result.findings, Verdict.CHECK):
         print(f"  {item.product} {item.installed} ({len(item.findings)}건)")
     print(f"비교하지 못한 프로그램 {len(result.coverage.unmapped)}개")
+    if absent := result.coverage.absent:
+        print(
+            f"배포판 자료에 없어 판정하지 못한 취약점 {len(absent)}건 (결과 화면 참고)"
+        )
     for note in result.coverage.notes:
         print(f"참고: {note}")
     for error in result.coverage.errors:

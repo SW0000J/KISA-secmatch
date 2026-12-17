@@ -17,6 +17,11 @@ _DEB_MAINTAINER = {
     "ubuntu": re.compile(r"@([\w.-]+\.)?(ubuntu\.com|debian\.(org|net))>?$"),
     "debian": re.compile(r"@([\w.-]+\.)?debian\.(org|net)>?$"),
 }
+# 취약점 자료의 수정 버전과 비교해도 되는 배포판. Red Hat의 자료에는 아직 고치지 않은
+# 취약점도 있고, 이 배포판들은 RHEL과 같은 버전을 쓴다. Oracle, Amazon, Fedora의 자료에는
+# 고친 취약점만 있고 여러 커널 계열이 한 이름을 쓴다. CentOS Stream은 RHEL보다 앞선
+# 버전을 쓴다. 공식 자료와 대조해 보지 않은 배포판은 여기에 넣지 않는다.
+_RPM_COMPARABLE = {"rocky", "almalinux", "rhel"}
 # 배포판만 만드는 기본 패키지. 외부 저장소가 바꾸지 않으므로, 이 패키지를 만든 곳을 이
 # 배포판의 공식 제공자로 본다. 배포판마다 이름을 적어 두지 않아도 된다.
 _RPM_BASE = {"basesystem", "filesystem", "glibc", "setup"}
@@ -28,10 +33,7 @@ _OTHER_SUITE = re.compile(r"backports|proposed|experimental")
 _KERNEL_DEB = re.compile(
     r"linux-(?:image|modules|modules-extra)(?:-unsigned)?-(\d+\.\d+\.\d+.*)", re.ASCII
 )
-# Oracle은 kernel-uek, Amazon은 kernel6.12라는 이름도 쓴다.
-_KERNEL_RPM = re.compile(
-    r"kernel(?:\d+\.\d+)?(?:-(rt|64k|uek))?(?:-core|-modules|-modules-core)?", re.ASCII
-)
+_KERNEL_RPM = re.compile(r"kernel(?:-(rt|64k))?(?:-core|-modules|-modules-core)?")
 _KERNEL_META = ("linux-meta", "linux-latest")
 _SOURCE_RPM = re.compile(r"(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm")
 _SIGNED_ARCH = re.compile(r"-(amd64|arm64|i386|armhf|ppc64el|s390x|riscv64|loong64)$")
@@ -43,9 +45,13 @@ class Source(Enum):
     DISTRO = "배포판"
     # 배포판 것으로 보이지만 저장소에서 이 버전을 찾지 못했다.
     LIKELY = "배포판으로 보임"
-    # 배포판 것이지만, 자료의 수정 버전과 비교할 수 없다.
-    AHEAD = "배포판(비교 불가)"
+    # 배포판 것이지만, 이 배포판은 자료의 수정 버전과 비교하지 않는다.
+    UNVERIFIED = "비교하지 않는 배포판"
     OTHER = "외부"
+
+
+# 자료의 수정 버전과 비교하지 않는 패키지.
+UNCOMPARED = (Source.OTHER, Source.UNVERIFIED)
 
 
 @dataclass(frozen=True)
@@ -141,10 +147,7 @@ def _rpm_vendors(system: LinuxInfo, packages: Iterable[Package]) -> set[str]:
 def _rpm_source(system: LinuxInfo, package: Package, vendors: set[str]) -> Source:
     if package.vendor not in vendors:
         return Source.OTHER
-    # CentOS Stream은 다음 RHEL에 들어갈 버전을 먼저 쓴다. 번호가 더 높아도 RHEL의
-    # 수정이 아직 들어가지 않았을 수 있다.
-    ahead = system.id == "centos" and "stream" in system.name.lower()
-    return Source.AHEAD if ahead else Source.DISTRO
+    return Source.DISTRO if system.id in _RPM_COMPARABLE else Source.UNVERIFIED
 
 
 def _deb_source(system: LinuxInfo, package: Package, codename: str) -> Source:

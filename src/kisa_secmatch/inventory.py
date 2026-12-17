@@ -10,6 +10,8 @@ FORMAT_VERSION = "1"
 _COLUMNS = {"os": 7, "app": 7, "pkg": 11, "kb": 2, "source": 4}
 _REGISTRY = ("registry-machine64", "registry-machine32", "registry-user")
 _TIMEOUT = 180
+# 실제 값은 200자를 넘지 않는다. 지나치게 긴 값은 버전 비교를 멈추게 할 수 있다.
+_MAX_VALUE = 2000
 
 
 class InventoryError(Exception):
@@ -111,6 +113,8 @@ def parse_inventory(text: str) -> Inventory:
         if not line:
             continue
         values = line.split("\t")
+        if max(map(len, values)) > _MAX_VALUE:
+            raise InventoryError("지나치게 긴 값이 있습니다.")
         if "#end" in header or values[0] in header:
             raise InventoryError("끝난 뒤에 행이 더 있거나 머리글이 두 번 나옵니다.")
         if line.startswith("#"):
