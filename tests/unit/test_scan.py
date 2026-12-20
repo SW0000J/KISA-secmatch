@@ -434,6 +434,98 @@ def test_windows_vulnerability_without_build_needs_check(
     assert verdicts(result, "Windows") == {Verdict.CHECK}
 
 
+def hotpatch_month(cve: str, build: str) -> dict[str, Any]:
+    """핫패치 수정만 적힌 취약점 하나로 월간 문서를 만든다."""
+    document = msrc((cve, build))
+    fix = document["Vulnerability"][0]["Remediations"][0]
+    fix["SubType"] = "Security Hotpatch Update"
+    return document
+
+
+@pytest.mark.parametrize(
+    ("build", "expected"),
+    [
+        # 12월 누적 업데이트를 설치했으면 11월의 수정이 들어 있다.
+        ("26100.10251", set()),
+        ("26100.10300", set()),
+        # 핫패치 기준은 넘었지만 12월 누적 업데이트보다 낮다.
+        ("26100.10000", {Verdict.CHECK}),
+        ("26100.8000", {Verdict.AFFECTED}),
+    ],
+)
+def test_hotpatch_fix_is_in_later_update(
+    site: Site, store: Store, build: str, expected: set[Verdict]
+) -> None:
+    site.months["2026-Nov"] = hotpatch_month("CVE-2026-9000", "26100.9000")
+    result = run(site, store, NODE, build=build)
+    found = {f.verdict for f in result.findings if f.cve == "CVE-2026-9000"}
+    assert found == expected
+
+
+@pytest.mark.parametrize(
+    ("extra", "build", "expected"),
+    [
+        # 12월 문서의 가장 높은 일반 업데이트 빌드와 비교한다.
+        (("CVE-2026-9003", "26100.9500"), "26100.9600", {Verdict.CHECK}),
+        # 핫패치와 다른 계열의 빌드는 일반 누적 업데이트가 아니다.
+        (("CVE-2026-9003", "26200.99999"), "26100.10251", set()),
+        (("CVE-2026-9003", "hotpatch:26100.10300"), "26100.10260", set()),
+    ],
+)
+def test_later_update_is_newest_regular_build(
+    site: Site, store: Store, extra: tuple[str, str], build: str, expected: set[Verdict]
+) -> None:
+    december = site.months["2026-Dec"]
+    cve, fixed = extra
+    added = msrc((cve, fixed.removeprefix("hotpatch:")))["Vulnerability"][0]
+    if fixed.startswith("hotpatch:"):
+        added["Remediations"][0]["SubType"] = "Security Hotpatch Update"
+    december["Vulnerability"].append(added)
+    site.months["2026-Nov"] = hotpatch_month("CVE-2026-9000", "26100.9000")
+    result = run(site, store, NODE, build=build)
+    found = {f.verdict for f in result.findings if f.cve == "CVE-2026-9000"}
+    assert found == expected
+
+
+def test_other_unknown_windows_result_is_kept(site: Site, store: Store) -> None:
+    # 핫패치가 아닌 이유로 판정하지 못한 것은 누적 업데이트로 풀지 않는다.
+    site.months["2026-Nov"] = msrc(("CVE-2026-9000", None))
+    result = run(site, store, NODE, build="26100.10251")
+    found = {f.verdict for f in result.findings if f.cve == "CVE-2026-9000"}
+    assert found == {Verdict.CHECK}
+
+
+def test_hotpatch_fix_is_not_settled_by_same_month(site: Site, store: Store) -> None:
+    # 같은 달 문서의 일반 업데이트에 이 취약점이 없으면 들어 있다고 볼 수 없다.
+    november = msrc(("CVE-2026-9001", "26100.9500"))
+    november["Vulnerability"] += hotpatch_month("CVE-2026-9000", "26100.9000")[
+        "Vulnerability"
+    ]
+    site.months = {"2026-Nov": november, "2026-Oct": msrc(("CVE-2026-8000", "26100.1"))}
+    result = run(site, store, NODE, build="26100.9600")
+    found = {f.verdict for f in result.findings if f.cve == "CVE-2026-9000"}
+    assert found == {Verdict.CHECK}
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        # Microsoft 공지의 "Python"은 Windows에 들어 있는 같은 이름의 구성 요소다.
+        ("MS 10월 보안 위협에 따른 정기 보안 업데이트 권고", set()),
+        ("다른 제품 보안 업데이트 권고", {Verdict.CHECK}),
+    ],
+)
+def test_name_in_microsoft_notice_is_microsoft_product(
+    site: Site, store: Store, title: str, expected: set[Verdict]
+) -> None:
+    site.title = title
+    site.notice = "<p>Python CVE-2026-9000 Python 권한 상승 취약성</p>"
+    python = App(
+        "Python 3.12.10 (64-bit)", "3.12.10150.0", "Python Software Foundation", "", ""
+    )
+    assert verdicts(run(site, store, python), "Python") == expected
+
+
 def test_newer_windows_fix_replaces_older(site: Site, store: Store) -> None:
     site.months["2026-Nov"] = msrc(("CVE-2026-9001", "26100.9000"))
     result = run(site, store, NODE, build="26100.10000")

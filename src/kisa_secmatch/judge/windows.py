@@ -22,6 +22,8 @@ class MicrosoftResult:
     cve: str
     outcome: Outcome
     update: str
+    # 핫패치의 수정 빌드는 넘었지만 핫패치 설치를 확인하지 못함
+    hotpatch: bool = False
 
 
 def msrc_product_name(info: WindowsInfo) -> str | None:
@@ -84,6 +86,31 @@ def judge_windows(
     return results
 
 
+def newest_regular_build(
+    info: WindowsInfo, document: Mapping[str, Any]
+) -> Version | None:
+    """이 Windows의 일반 누적 업데이트 가운데 문서에 나온 가장 높은 빌드를 구한다."""
+    name = msrc_product_name(info)
+    ids = {
+        item["ProductID"]
+        for item in document["ProductTree"]["FullProductName"]
+        if name is not None and item["Value"].casefold() == name.casefold()
+    }
+    family = info.build.split(".")[0]
+    builds = [
+        version
+        for item in document["Vulnerability"]
+        for fix in item.get("Remediations") or []
+        if fix.get("FixedBuild")
+        and ids & set(fix["ProductID"])
+        and not _is_hotpatch(fix)
+        and not _is_servicing_stack(fix)
+        and _build(fix).split(".")[0] == family
+        and (version := parse(_build(fix))) is not None
+    ]
+    return max(builds, default=None)
+
+
 def _judge(
     cve: str, build: str, updates: frozenset[str], fixes: list[Fix]
 ) -> MicrosoftResult:
@@ -97,8 +124,10 @@ def _judge(
     main = (regular or hotpatch)[0]
     update = fix_update(main)
 
-    def result(status: Status, reason: str, fixed: Version | None) -> MicrosoftResult:
-        return MicrosoftResult(cve, Outcome(status, reason, fixed), update)
+    def result(
+        status: Status, reason: str, fixed: Version | None, hotpatch: bool = False
+    ) -> MicrosoftResult:
+        return MicrosoftResult(cve, Outcome(status, reason, fixed), update, hotpatch)
 
     installed = parse(build)
     family = build.split(".")[0]
@@ -116,7 +145,7 @@ def _judge(
             reason = f"핫패치 {fix_update(fix)} 설치됨"
             return result(Status.NOT_AFFECTED, reason, fixed)
         reason = "핫패치 기준은 넘었지만 설치 여부를 확인하지 못함"
-        return result(Status.UNKNOWN, reason, None)
+        return result(Status.UNKNOWN, reason, None, hotpatch=True)
     fixed = parse(_build(main))
     return result(Status.AFFECTED, f"{fixed} 미만", fixed)
 

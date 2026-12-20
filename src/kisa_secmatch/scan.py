@@ -39,7 +39,12 @@ from kisa_secmatch.models import (
     Verdict,
 )
 from kisa_secmatch.products import Installed, Product, load_products, match_apps
-from kisa_secmatch.scan_microsoft import MSRC, OFFICE, MicrosoftScan
+from kisa_secmatch.scan_microsoft import (
+    MSRC,
+    OFFICE,
+    MicrosoftScan,
+    is_microsoft_notice,
+)
 from kisa_secmatch.versions import Version
 
 _MAX_FAILURES = 3
@@ -475,6 +480,10 @@ def _possible_mentions(product: Product, notice: Notice, matched: bool) -> list[
         f"공지의 제품 이름 '{name[:80]}'이 이 제품인지 확인하지 못함"
         for name in sorted(names)
     ]
+    if is_microsoft_notice(notice):
+        # Microsoft의 정기 공지에 나오는 "Python"은 Windows에 들어 있는 같은 이름의
+        # 구성 요소다. 이 공지의 취약점은 Windows와 Microsoft 제품에서 비교한다.
+        return reasons
     if product.mentioned_in(notice.unread):
         reasons.append("공지의 해석하지 못한 내용에 제품 이름이 있음")
     elif not matched and not names and product.mentioned_in(notice.title):

@@ -19,8 +19,10 @@ from kisa_secmatch.judge.windows import (
     MicrosoftResult,
     judge_windows,
     msrc_product_name,
+    newest_regular_build,
 )
-from kisa_secmatch.models import Evidence, Finding, Notice, Verdict
+from kisa_secmatch.models import Evidence, Finding, Notice, Outcome, Status, Verdict
+from kisa_secmatch.versions import Version, parse
 
 # Windows 업데이트는 이전 수정을 모두 담고 있어 최근 두 달만 보면 된다.
 _WINDOWS_MONTHS = 2
@@ -83,7 +85,7 @@ class MicrosoftScan:
             make_judge(app, system, updates, releases or (), self._related)
             for app in apps
         ]
-        windows = _WindowsProgress()
+        windows = _WindowsProgress(system.build)
         located: set[str] = set()
         failed = False
         for recent, document in self._documents(oldest):
@@ -92,7 +94,8 @@ class MicrosoftScan:
                 windows.failed = windows.failed or recent
                 continue
             if recent:
-                windows.add(judge_windows(system, updates, document))
+                found = judge_windows(system, updates, document)
+                windows.add(found, newest_regular_build(system, document))
             for judge in judges:
                 judge.add(document)
             located.update(item["CVE"] for item in document["Vulnerability"])
@@ -237,18 +240,41 @@ class MicrosoftScan:
 class _WindowsProgress:
     """Windows를 최근 문서와 비교한 결과."""
 
-    def __init__(self) -> None:
+    def __init__(self, build: str) -> None:
         self.results: dict[str, MicrosoftResult] = {}
         self.failed = self.found = self.absent = False
+        self._installed = parse(build)
+        # 가장 새로운 문서에 나온 일반 누적 업데이트의 가장 높은 빌드
+        self._newer: Version | None = None
 
-    def add(self, results: Iterable[MicrosoftResult] | None) -> None:
+    def add(
+        self, results: Iterable[MicrosoftResult] | None, regular: Version | None
+    ) -> None:
         """새 문서부터 차례로 부른다. 같은 취약점은 새 문서의 값을 쓴다."""
         if results is None:
             self.absent = True
             return
         self.found = True
         for result in results:
-            self.results.setdefault(result.cve, result)
+            self.results.setdefault(result.cve, self._settle(result))
+        if regular is not None and self._newer is None:
+            self._newer = regular
+
+    def _settle(self, result: MicrosoftResult) -> MicrosoftResult:
+        """핫패치로만 고친 취약점은 그 뒤에 나온 누적 업데이트에 들어 있다.
+
+        누적 업데이트는 이전 달의 수정을 모두 담는다. 더 새로운 문서의 가장 높은
+        빌드 이상이면, 그 달 이후의 누적 업데이트를 설치한 것이다.
+        """
+        newer, installed = self._newer, self._installed
+        if not result.hotpatch or newer is None or installed is None:
+            return result
+        if installed < newer:
+            return result
+        reason = f"그 뒤에 나온 누적 업데이트({newer}) 이상"
+        return MicrosoftResult(
+            result.cve, Outcome(Status.NOT_AFFECTED, reason, newer), result.update
+        )
 
 
 def _product_cves(app: MicrosoftApp, notice: Notice) -> set[str] | None:
@@ -281,6 +307,11 @@ def _unassigned(notice: Notice) -> set[str]:
     if any(not row.cves for row in notice.rows):
         return set()
     return set(notice.cves) - {cve for row in notice.rows for cve in row.cves}
+
+
+def is_microsoft_notice(notice: Notice) -> bool:
+    """Microsoft의 공지인지 확인한다. 이 공지의 제품 이름은 Microsoft의 제품이다."""
+    return _is_microsoft(notice.title)
 
 
 def _is_microsoft(title: str) -> bool:
