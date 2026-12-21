@@ -6,6 +6,7 @@
 
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -13,11 +14,12 @@ from typing import Any
 import httpx
 import pytest
 
+from kisa_secmatch.batch import Checked, Loaded, scan_all
 from kisa_secmatch.feeds.http import FeedError, Fetcher
 from kisa_secmatch.inventory import App, Component, Inventory, WindowsInfo
 from kisa_secmatch.models import Verdict
 from kisa_secmatch.report import render
-from kisa_secmatch.scan import Result, Scanner
+from kisa_secmatch.scan import Result, Scanner, fetch_sources
 from kisa_secmatch.store import Store
 
 NODE = App("Node.js", "22.23.5", "Node.js Foundation", "machine64", "")
@@ -854,3 +856,87 @@ def test_redirect_is_not_followed(store: Store) -> None:
         pytest.raises(FeedError),
     ):
         fetcher.get("https://example.org/", max_age=60, parse=bytes.decode)
+
+
+def scan_many(site: Site, store: Store, *targets: Inventory) -> list[Checked]:
+    loaded = [
+        Loaded(Path(f"folder{n}/x.tsv"), f"{n}.tsv", item)
+        for n, item in enumerate(targets)
+    ]
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(site)) as fetcher:
+        return scan_all(
+            fetcher,
+            loaded,
+            judge=None,
+            progress=site.requests.append,
+            today=date(2026, 12, 16),
+            days=30,
+        )
+
+
+def test_many_lists_share_notices(site: Site, store: Store) -> None:
+    site.notice = table(OLD)
+    second = replace(inventory(HANCOM), host="PC2", warnings=("수집 경고",))
+    first, other = scan_many(site, store, inventory(NODE), second)
+    assert sum("KISA 보안공지 수집" in text for text in site.requests) == 1
+    assert sum(text.startswith("[") for text in site.requests) == 2
+    assert "  판정: Node.js 22.23.5" in site.requests
+    assert (first.source, other.source) == ("0.tsv", "1.tsv")
+    assert first.result.compared[0].name == "Node.js 22.23.5"
+    assert other.result.compared[0].name.startswith("한컴오피스")
+    # 앞 서버의 기록이 뒤 서버의 결과에 섞이지 않는다.
+    assert "수집 경고" not in first.result.coverage.errors
+    assert "수집 경고" in other.result.coverage.errors
+
+
+def test_source_failure_is_reported_for_every_list(site: Site, store: Store) -> None:
+    site.notice = table(SAFE)
+    site.cve_down = True
+    results = [item.result for item in scan_many(site, store, *[inventory(NODE)] * 2)]
+    for result in results:
+        assert verdicts(result, "Node.js") == {Verdict.CHECK}
+        assert any("원본을 받지 못했습니다" in e for e in result.coverage.errors)
+
+
+def test_feed_failure_is_reported_for_every_list(site: Site, store: Store) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("vulnerabilities.json"):
+            return httpx.Response(503)
+        return site(request)
+
+    loaded = [Loaded(Path(f"{n}.tsv"), f"{n}.tsv", inventory(NODE)) for n in range(2)]
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(answer)) as fetcher:
+        checked = scan_all(
+            fetcher,
+            loaded,
+            judge=None,
+            progress=lambda _: None,
+            today=date(2026, 12, 16),
+            days=30,
+        )
+    for item in checked:
+        errors = item.result.coverage.errors
+        assert any("실제 악용 목록" in error for error in errors)
+
+
+def test_reused_scanner_starts_fresh(site: Site, store: Store) -> None:
+    site.notice = table(OLD)
+    first = replace(inventory(NODE), warnings=("첫 서버 경고",))
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(site)) as fetcher:
+        sources = fetch_sources(
+            fetcher, lambda _: None, today=date(2026, 12, 16), days=30
+        )
+        scanner = Scanner(fetcher, lambda _: None)
+        scanner.judge(first, sources)
+        later = scanner.judge(inventory(NODE), sources)
+    assert "첫 서버 경고" not in later.coverage.errors
+
+
+def test_exploited_list_is_used_for_every_list(site: Site, store: Store) -> None:
+    # 시험용 실제 악용 목록에는 CVE-2000-0000부터 CVE-2000-0999까지 있다.
+    cve = "CVE-2000-0001"
+    site.notice = table((cve, "Node.js", "23.0.0 미만", "23.0.0"))
+    site.cves[cve] = node_cve(cve, {"version": "0", "lessThan": "23.0.0"})
+    for item in scan_many(site, store, inventory(NODE), inventory(NODE)):
+        found = [f for f in item.result.findings if f.product == "Node.js"]
+        assert [(f.verdict, f.exploited) for f in found] == [(Verdict.AFFECTED, True)]

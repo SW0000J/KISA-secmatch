@@ -7,13 +7,18 @@ from urllib.parse import urlsplit
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
+from kisa_secmatch.batch import Checked, Failed
+from kisa_secmatch.inventory import LinuxInfo
 from kisa_secmatch.judge.package_versions import highest
+from kisa_secmatch.judge.windows import msrc_product_name
 from kisa_secmatch.models import Finding, Notice, Verdict
 from kisa_secmatch.scan import Result
 from kisa_secmatch.versions import parse
 
 _KST = timezone(timedelta(hours=9), "KST")
 _BRANCH_DEPTH = 2
+# 이보다 오래된 설치 목록은 다시 수집하라고 알린다.
+_STALE_DAYS = 7
 
 
 @dataclass(frozen=True)
@@ -111,8 +116,143 @@ def safe_url(url: str) -> str:
         return ""
 
 
+@dataclass(frozen=True)
+class Host:
+    """여러 대를 점검한 결과 가운데 한 대."""
+
+    anchor: str
+    source: str
+    # 이름이 같은 서버가 있으면 파일 이름을 붙여 구분한다.
+    label: str
+    system: str
+    result: Result
+    affected: list[Group]
+    waiting: list[Group]
+    check: list[Group]
+    collected: str
+    stale: bool
+
+    @property
+    def exploited(self) -> int:
+        """실제 악용이 확인된 취약점 수. 확인 필요인 것도 센다."""
+        groups = [*self.affected, *self.waiting, *self.check]
+        return sum(item.exploited for item in groups)
+
+
+@dataclass(frozen=True)
+class Shared:
+    """여러 서버에서 업데이트해야 하는 제품."""
+
+    product: str
+    # 서버 결과의 위치, 서버 이름, 설치된 버전
+    hosts: list[tuple[str, str, str]]
+    exploited: bool
+
+
 def render(result: Result, now: datetime) -> str:
     """결과 화면을 만든다."""
+    collected = datetime.fromisoformat(result.inventory.collected_at)
+    affected = group(result.findings, Verdict.AFFECTED)
+    return (
+        _environment()
+        .get_template("report.html")
+        .render(
+            result=result,
+            affected=[item for item in affected if not item.waiting],
+            waiting=[item for item in affected if item.waiting],
+            check=group(result.findings, Verdict.CHECK),
+            created=_local(now),
+            collected=_local(collected),
+        )
+    )
+
+
+def render_many(
+    checked: Sequence[Checked], failed: Sequence[Failed], now: datetime
+) -> str:
+    """여러 대의 결과를 한 화면에 모은다. 맨 위에 서버별 요약을 둔다."""
+    names: dict[str, list[str]] = {}
+    for item in checked:
+        names.setdefault(item.result.inventory.host, []).append(item.source)
+    hosts = [
+        _host(number, item, now, unique=len(names[item.result.inventory.host]) == 1)
+        for number, item in enumerate(checked, 1)
+    ]
+    first = checked[0].result
+    return (
+        _environment()
+        .get_template("servers.html")
+        .render(
+            hosts=hosts,
+            failed=failed,
+            duplicates=[
+                (name, files) for name, files in names.items() if len(files) > 1
+            ],
+            shared=_shared(hosts),
+            created=_local(now),
+            days=first.days,
+            notice_count=first.notice_count,
+            domestic_count=first.domestic_count,
+            stale_days=_STALE_DAYS,
+        )
+    )
+
+
+def _host(number: int, item: Checked, now: datetime, *, unique: bool) -> Host:
+    result = item.result
+    host = result.inventory.host
+    system = result.inventory.system
+    if isinstance(system, LinuxInfo):
+        name = system.name or f"{system.id} {system.version}"
+    else:
+        name = f"{msrc_product_name(system) or system.product_name} {system.build}"
+    collected = datetime.fromisoformat(result.inventory.collected_at)
+    affected = group(result.findings, Verdict.AFFECTED)
+    return Host(
+        anchor=f"host-{number}",
+        source=item.source,
+        label=host if unique else f"{host} ({item.source})",
+        system=name,
+        result=result,
+        affected=[entry for entry in affected if not entry.waiting],
+        waiting=[entry for entry in affected if entry.waiting],
+        check=group(result.findings, Verdict.CHECK),
+        collected=_local(collected),
+        stale=now - collected > timedelta(days=_STALE_DAYS),
+    )
+
+
+def _shared(hosts: Sequence[Host]) -> list[Shared]:
+    """두 대 이상에서 업데이트해야 하는 제품을 많은 순서로 모은다.
+
+    한 서버에 여러 버전이 있으면(Java 8과 17 등) 한 대로 센다.
+    """
+    found: dict[str, dict[str, tuple[str, list[str]]]] = {}
+    exploited: set[str] = set()
+    for host in hosts:
+        for item in host.affected:
+            servers = found.setdefault(item.product, {})
+            servers.setdefault(host.anchor, (host.label, []))[1].append(item.installed)
+            if item.exploited:
+                exploited.add(item.product)
+    shared = [
+        Shared(
+            product,
+            [
+                (anchor, label, ", ".join(versions))
+                for anchor, (label, versions) in servers.items()
+            ],
+            product in exploited,
+        )
+        for product, servers in found.items()
+        if len(servers) > 1
+    ]
+    return sorted(
+        shared, key=lambda item: (not item.exploited, -len(item.hosts), item.product)
+    )
+
+
+def _environment() -> Environment:
     environment = Environment(
         loader=PackageLoader("kisa_secmatch"),
         autoescape=True,
@@ -121,16 +261,7 @@ def render(result: Result, now: datetime) -> str:
         lstrip_blocks=True,
     )
     environment.filters["safe_url"] = safe_url
-    collected = datetime.fromisoformat(result.inventory.collected_at)
-    affected = group(result.findings, Verdict.AFFECTED)
-    return environment.get_template("report.html").render(
-        result=result,
-        affected=[item for item in affected if not item.waiting],
-        waiting=[item for item in affected if item.waiting],
-        check=group(result.findings, Verdict.CHECK),
-        created=_local(now),
-        collected=_local(collected),
-    )
+    return environment
 
 
 def _local(moment: datetime) -> str:

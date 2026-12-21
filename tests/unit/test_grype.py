@@ -15,7 +15,7 @@ import pytest
 
 from kisa_secmatch import grype as module
 from kisa_secmatch.cli import main
-from kisa_secmatch.grype import Build, Grype, GrypeError
+from kisa_secmatch.grype import Build, Grype, GrypeError, Session
 
 ROOT = Path(__file__).resolve().parents[2]
 PROGRAM = b"program"
@@ -259,3 +259,59 @@ def test_program_is_not_downloaded_without_option(
     assert code == 4
     assert "--install-grype" in capsys.readouterr().err
     assert not (tmp_path / "grype").exists()
+
+
+def updates(runs: Runs) -> int:
+    return sum(command[1:3] == ["db", "update"] for command, _ in runs.calls)
+
+
+def test_session_downloads_database_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = packed("zip")
+    use_build(monkeypatch, body)
+    runs = Runs()
+    monkeypatch.setattr(subprocess, "run", runs)
+    grype = Grype(tmp_path)
+    grype.install(serve(body))
+    messages: list[str] = []
+    session = Session(grype, messages.append, uses=3)
+    for cve in ("CVE-2026-0001", "CVE-2026-0002"):
+        (tmp_path / "db").mkdir(exist_ok=True)
+        assert session(b"{}", [cve]) == (b"{}", b"[]")
+        # 판정할 서버가 남아 있으면 자료를 지우지 않는다.
+        assert (tmp_path / "db").exists()
+    assert updates(runs) == 1
+    assert len(messages) == 1
+    assert session.close()
+    assert not (tmp_path / "db").exists()
+
+
+def test_session_removes_database_after_last_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = packed("zip")
+    use_build(monkeypatch, body)
+    monkeypatch.setattr(subprocess, "run", Runs())
+    grype = Grype(tmp_path)
+    grype.install(serve(body))
+    session = Session(grype, lambda _: None, uses=1)
+    (tmp_path / "db").mkdir()
+    session(b"{}", ["CVE-2026-0001"])
+    assert not (tmp_path / "db").exists()
+
+
+def test_session_does_not_download_again_after_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = packed("zip")
+    use_build(monkeypatch, body)
+    runs = Runs(code=1)
+    monkeypatch.setattr(subprocess, "run", runs)
+    grype = Grype(tmp_path)
+    grype.install(serve(body))
+    session = Session(grype, lambda _: None, uses=2)
+    for _ in range(2):
+        with pytest.raises(GrypeError, match="failed"):
+            session(b"{}", ["CVE-2026-0001"])
+    assert len(runs.calls) == 1
