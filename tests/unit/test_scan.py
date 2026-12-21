@@ -590,6 +590,12 @@ def test_windows_missing_from_newest_month_is_reported(
     assert any("지원이 끝났을 수 있음" in reason for reason in reasons)
 
 
+def test_windows_11_does_not_need_extended_support(site: Site, store: Store) -> None:
+    result = run(site, store, NODE)
+    assert verdicts(result, "Windows") == set()
+    assert not any("연장 지원" in note for note in result.coverage.notes)
+
+
 def test_windows_10_needs_extended_support(site: Site, store: Store) -> None:
     text = json.dumps(site.months).replace(
         WINDOWS, "Windows 10 Version 22H2 for x64-based Systems"
@@ -604,9 +610,6 @@ def test_windows_10_needs_extended_support(site: Site, store: Store) -> None:
             target, today=date(2026, 12, 16), days=30
         )
     assert any("연장 지원" in note for note in result.coverage.notes)
-    assert not any(
-        "연장 지원" in note for note in run(site, store, NODE).coverage.notes
-    )
 
 
 def test_older_month_does_not_decide_support(site: Site, store: Store) -> None:
