@@ -59,6 +59,9 @@ class Fetcher:
         self.store = store
         self._delay = delay
         self._last: dict[str, float] = {}
+        # 여러 번 시도해도 받지 못한 주소. 서버를 여러 대 점검할 때 같은 주소를
+        # 서버마다 다시 시도하면 연결이 끊긴 동안 한 대에 30초 넘게 걸린다.
+        self._failed: dict[str, str] = {}
         # 다른 주소로 이동하는 응답은 따라가지 않는다. 암호화하지 않은 주소나 다른
         # 서버의 내용을 원래 자료로 저장할 수 있기 때문이다.
         self._client = httpx.Client(
@@ -110,6 +113,8 @@ class Fetcher:
                 return parse(saved)
             except _PARSE_ERRORS:
                 pass  # 해석할 수 없는 보관 자료는 다시 받는다.
+        if url in self._failed:
+            raise FeedError(self._failed[url])
         problem = ""
         for attempt in range(_ATTEMPTS):
             self._wait(httpx.URL(url).host, attempt, pace)
@@ -130,7 +135,8 @@ class Fetcher:
                 continue
             self.store.put(url, body)
             return value
-        raise FeedError(f"{url}: {problem}")
+        self._failed[url] = f"{url}: {problem}"
+        raise FeedError(self._failed[url])
 
     def _wait(self, host: str, attempt: int, pace: float) -> None:
         # 실패한 뒤에는 원래 간격으로 늦춘다.

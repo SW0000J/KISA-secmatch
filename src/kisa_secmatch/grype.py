@@ -14,7 +14,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -206,6 +206,49 @@ class Grype:
                 f"{found}"
             )
         return copy
+
+
+class Session:
+    """여러 설치 목록을 판정하는 동안 취약점 자료를 한 번만 받는다.
+
+    자료는 처음 판정할 때 받고, ``uses``번 판정하면 바로 지운다. 판정하지 못한
+    설치 목록이 있어도 ``close``에서 지운다.
+    """
+
+    def __init__(
+        self, grype: Grype, progress: Callable[[str], None], *, uses: int
+    ) -> None:
+        """``grype``로 판정하고 진행 상황 문구를 ``progress``로 보낸다."""
+        self._grype = grype
+        self._progress = progress
+        self._left = uses
+        self._ready = False
+        self._failure = ""
+
+    def __call__(self, packages: bytes, cves: Sequence[str]) -> tuple[bytes, bytes]:
+        """패키지 목록을 판정하고, 취약점마다 자료에 기록이 있는지 조회한다."""
+        self._left -= 1
+        try:
+            if self._failure:
+                # 받지 못한 자료를 서버마다 다시 받으려 하지 않는다.
+                raise GrypeError(self._failure)
+            if not self._ready:
+                self._progress("취약점 자료 받기 (약 220MB, 점검이 끝나면 지움)")
+                try:
+                    self._grype.update()
+                except GrypeError as error:
+                    self._failure = str(error)
+                    raise
+                self._ready = True
+            return self._grype.scan(packages), self._grype.search(cves)
+        finally:
+            if self._left <= 0:
+                # 3GB가 넘는 자료를 Windows 판정이 끝날 때까지 두지 않는다.
+                self._grype.remove_database()
+
+    def close(self) -> bool:
+        """받은 자료를 지운다. 지우지 못하면 False를 돌려준다."""
+        return self._grype.remove_database()
 
 
 def remove_leftover(folder: Path) -> None:

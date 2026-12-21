@@ -86,6 +86,51 @@ class Result:
 PackageJudge = Callable[[bytes, Sequence[str]], tuple[bytes, bytes]]
 
 
+@dataclass(frozen=True)
+class Sources:
+    """여러 설치 목록에 함께 쓰는 공지와 실제 악용 목록."""
+
+    today: date
+    days: int
+    notices: tuple[Notice, ...]
+    domestic: tuple[Notice, ...]
+    kev: frozenset[str]
+    # 받는 중에 생긴 경고. 설치 목록마다 결과에 넣는다.
+    errors: tuple[str, ...]
+    # 공지 일부를 읽지 못해 빠진 취약점이 있을 수 있다.
+    incomplete: bool
+
+
+def fetch_sources(
+    fetcher: Fetcher, progress: Callable[[str], None], *, today: date, days: int
+) -> Sources:
+    """KISA 보안공지, KNVD, 실제 악용 목록을 받는다."""
+    errors: list[str] = []
+    progress(f"KISA 보안공지 수집 (최근 {days}일, 처음에는 몇 분 걸림)")
+    try:
+        notices = fetch_notices(fetcher, today=today, days=days, warn=errors.append)
+    except FeedError as error:
+        errors.append(f"KISA 보안공지 자료를 받지 못했습니다: {error}")
+        notices = []
+    progress("KNVD, 실제 악용 목록 수집")
+    domestic = fetch_knvd(fetcher, errors.append)
+    incomplete = bool(errors)
+    try:
+        kev = fetch_kev(fetcher)
+    except FeedError as error:
+        errors.append(f"실제 악용 목록 자료를 받지 못했습니다: {error}")
+        kev = set()
+    return Sources(
+        today,
+        days,
+        tuple(notices),
+        tuple(domestic),
+        frozenset(kev),
+        tuple(errors),
+        incomplete,
+    )
+
+
 class Scanner:
     """자료 수집 실패를 기록하면서 판정을 계속한다."""
 
@@ -113,19 +158,20 @@ class Scanner:
 
     def run(self, inventory: Inventory, *, today: date, days: int) -> Result:
         """KISA 공지에 나온 취약점을 설치 목록과 비교한다."""
-        warn = self._coverage.errors.append
+        sources = fetch_sources(self._fetcher, self._progress, today=today, days=days)
+        return self.judge(inventory, sources)
+
+    def judge(self, inventory: Inventory, sources: Sources) -> Result:
+        """미리 받은 공지 자료로 설치 목록 하나를 판정한다."""
+        # 앞서 판정한 설치 목록의 기록이 섞이지 않게 한다.
+        self._coverage = Coverage()
+        self._records = {}
+        self._failures = 0
         self._coverage.errors.extend(inventory.warnings)
-        known = len(self._coverage.errors)
-        self._progress(f"KISA 보안공지 수집 (최근 {days}일, 처음에는 몇 분 걸림)")
-        notices: list[Notice] = self._try(
-            "KISA 보안공지",
-            lambda: fetch_notices(self._fetcher, today=today, days=days, warn=warn),
-            [],
-        )
-        self._progress("KNVD, 실제 악용 목록 수집")
-        domestic = fetch_knvd(self._fetcher, warn)
-        incomplete = len(self._coverage.errors) > known
-        self._kev = self._try("실제 악용 목록", lambda: fetch_kev(self._fetcher), set())
+        self._coverage.errors.extend(sources.errors)
+        self._kev = set(sources.kev)
+        notices, domestic = list(sources.notices), list(sources.domestic)
+        today, days, incomplete = sources.today, sources.days, sources.incomplete
         system = inventory.system
         if isinstance(system, WindowsInfo):
             groups = self._judge_pc(
@@ -271,13 +317,6 @@ class Scanner:
             for name, members in groups
         ]
         return Result(inventory, shown, self._coverage, compared, *counts, days)
-
-    def _try[T](self, name: str, action: Callable[[], T], default: T) -> T:
-        try:
-            return action()
-        except FeedError as error:
-            self._coverage.errors.append(f"{name} 자료를 받지 못했습니다: {error}")
-            return default
 
     def _judge_app(
         self,
