@@ -1,12 +1,14 @@
 """``kisa-secmatch notify`` 명령: 알림 설정과 받는 주소를 관리한다."""
 
 import argparse
+import shlex
 import shutil
+import subprocess  # noqa: S404 - 명령을 실행하지 않고 따옴표 처리만 쓴다.
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from kisa_secmatch.lock import BusyError, DataLock
+from kisa_secmatch.lock import BusyError, DataLock, FolderError
 from kisa_secmatch.notify import Outcome, make_sender, send_notice
 from kisa_secmatch.notify.config import (
     CONFIG,
@@ -35,6 +37,9 @@ def notify_main(argv: list[str]) -> int:
     """``notify`` 명령의 시작점."""
     args = _parser().parse_args(argv)
     data: Path = args.data.resolve()
+    if args.handler is _schedule:
+        # 안내만 보여 주므로 data 폴더를 만들거나 잠그지 않는다.
+        return int(_schedule(args, data))
     try:
         with DataLock(data) as lock:
             if lock.warning:
@@ -43,6 +48,9 @@ def notify_main(argv: list[str]) -> int:
     except BusyError as error:
         say(f"오류: {error}", error=True)
         return _EXIT_BUSY
+    except FolderError as error:
+        say(f"오류: {error}", error=True)
+        return 1
     except NotifyError as error:
         say(f"오류: {error}", error=True)
         return EXIT_NOTIFY
@@ -107,6 +115,19 @@ def _parser() -> argparse.ArgumentParser:
         "--login", action="store_true", help="비밀번호로 로그인까지 해 봄"
     )
     probed.set_defaults(handler=_probe)
+    scheduled = commands.add_parser(
+        "schedule",
+        parents=[common],
+        help="정기 실행 등록 방법을 보여 줌 (등록은 하지 않음)",
+    )
+    scheduled.add_argument("--inventory", metavar="폴더", help="점검할 수집 결과 폴더")
+    scheduled.add_argument(
+        "--for",
+        dest="system",
+        choices=["windows", "linux"],
+        help="보여 줄 운영체제 (기본: 이 컴퓨터)",
+    )
+    scheduled.set_defaults(handler=_schedule)
     added = commands.add_parser(
         "add", parents=[common], help="받는 주소를 등록하고 확인 메일을 보냄"
     )
@@ -158,32 +179,122 @@ def _setup(args: argparse.Namespace, data: Path) -> int:
     for address in outside:
         say(f"주의: 허용 도메인이 아니라 보내지 않게 된 주소: {address}", error=True)
     say("")
-    say("정기 실행 명령 (<수집 결과 폴더>를 바꿔 쓰세요. 경로는 모두 절대 경로입니다)")
-    for line in schedule_lines(data):
-        say(f"  {line}")
+    say(
+        "정기 실행 등록 방법은 "
+        "kisa-secmatch notify schedule --inventory 수집결과폴더 로 볼 수 있습니다."
+    )
     return 0
 
 
-def schedule_lines(data: Path) -> list[str]:
-    """작업 스케줄러와 cron은 현재 폴더가 달라 절대 경로로 적는다."""
-    uv = shutil.which("uv") or "uv"
-    arguments = (
-        f'run --project "{_PROJECT}" kisa-secmatch '
-        f'--inventory "<수집 결과 폴더>" --data "{data}" --notify --no-open'
+def _schedule(args: argparse.Namespace, data: Path) -> int:
+    inventory = (
+        str(Path(args.inventory).resolve()) if args.inventory else PLACEHOLDER_FOLDER
     )
-    if sys.platform == "win32":
+    system = {"windows": "win32", "linux": "linux"}.get(args.system, sys.platform)
+    try:
+        lines = schedule_lines(data, inventory, system)
+    except ValueError as error:
+        say(f"오류: {error}", error=True)
+        return 1
+    say("정기 실행 등록 방법 (경로는 모두 절대 경로입니다. 등록은 직접 하세요)")
+    for line in lines:
+        say(line)
+    return 0
+
+
+PLACEHOLDER_FOLDER = "<수집 결과 폴더>"
+
+
+def schedule_lines(
+    data: Path, inventory: str = PLACEHOLDER_FOLDER, system: str = sys.platform
+) -> list[str]:
+    """정기 실행 등록 방법. 현재 폴더가 달라지므로 모두 절대 경로로 적는다.
+
+    Windows는 작업 스케줄러, Linux는 systemd 타이머(권장)와 cron이다. 둘 다 컴퓨터가
+    꺼져 있어 놓친 실행을 켜졌을 때 돌리는 설정을 넣는다(cron은 돌리지 않는다).
+    경로에 공백, 따옴표, $, % 같은 글자가 있어도 그대로 전달되게 적는다.
+    """
+    uv = shutil.which("uv") or "uv"
+    words = [
+        "run",
+        "--project",
+        str(_PROJECT),
+        "kisa-secmatch",
+        "--inventory",
+        inventory,
+        "--data",
+        str(data),
+        "--notify",
+        "--no-open",
+    ]
+    if any("\n" in word or "\r" in word for word in [uv, *words]):
+        raise ValueError("줄바꿈이 든 경로는 정기 실행에 쓸 수 없습니다")
+    environment = (
+        "정기 실행에는 이 창에서 정한 환경 변수가 넘어가지 않습니다. 비밀번호는 "
+        f"{data / LOGIN_FILE} 파일에 두세요."
+    )
+    if system.startswith("win"):
         # schtasks /TR는 261자까지라 이 명령이 들어가지 않는다.
-        quoted = arguments.replace("'", "''")
+        execute = uv.replace("'", "''")
+        argument = subprocess.list2cmdline(words).replace("'", "''")
         return [
-            "Windows PowerShell (매일 09:00):",
-            f"$action = New-ScheduledTaskAction -Execute '{uv}' -Argument '{quoted}'",
+            "Windows PowerShell (매일 09:00, 본인 계정으로 등록):",
+            f"$action = New-ScheduledTaskAction -Execute '{execute}' "
+            f"-Argument '{argument}'",
             "$trigger = New-ScheduledTaskTrigger -Daily -At 9am",
             # PC가 꺼져 있어 놓친 실행은 켜졌을 때 돌린다.
             "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable",
             'Register-ScheduledTask -TaskName "kisa-secmatch" -Action $action '
             "-Trigger $trigger -Settings $settings",
+            "",
+            environment,
         ]
-    return ["Linux cron (crontab -e, 매일 09:00):", f'0 9 * * * "{uv}" {arguments}']
+    service = " ".join(_systemd_word(word) for word in [uv, *words])
+    # cron은 %를 줄바꿈으로 읽으므로 \%로 적는다(cron이 \를 지우고 셸에 넘긴다).
+    cron = " ".join(shlex.quote(word) for word in [uv, *words]).replace("%", "\\%")
+    units = "~/.config/systemd/user"
+    return [
+        "Linux systemd 타이머 (권장, 매일 09:00, 꺼져 있어 놓친 실행은 켜졌을 때 돎):",
+        f"mkdir -p {units}",
+        f"cat > {units}/kisa-secmatch.service <<'EOF'",
+        "[Unit]",
+        "Description=KISA-secmatch 정기 점검",
+        "[Service]",
+        "Type=oneshot",
+        f"ExecStart={service}",
+        "EOF",
+        f"cat > {units}/kisa-secmatch.timer <<'EOF'",
+        "[Unit]",
+        "Description=KISA-secmatch 매일 09:00",
+        "[Timer]",
+        "OnCalendar=*-*-* 09:00:00",
+        "Persistent=true",
+        "[Install]",
+        "WantedBy=timers.target",
+        "EOF",
+        "systemctl --user daemon-reload",
+        "systemctl --user enable --now kisa-secmatch.timer",
+        'loginctl enable-linger "$USER"   # 로그아웃한 동안에도 돌게',
+        "",
+        "또는 cron (crontab -e, 꺼져 있던 동안의 실행은 다시 돌리지 않음):",
+        f"0 9 * * * {cron}",
+        "",
+        environment,
+        "사내 프록시가 필요하면 service 파일의 [Service] 아래에 "
+        "Environment=HTTPS_PROXY=주소 를, cron은 crontab 맨 위에 HTTPS_PROXY=주소 를 "
+        "넣으세요.",
+    ]
+
+
+def _systemd_word(word: str) -> str:
+    """systemd ExecStart의 한 낱말. 따옴표 안에서 \\, ", $, %를 특수 문자로 읽는다."""
+    escaped = (
+        word.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "$$")
+        .replace("%", "%%")
+    )
+    return f'"{escaped}"'
 
 
 def _add(args: argparse.Namespace, data: Path) -> int:

@@ -213,6 +213,8 @@ def test_broken_settings_are_reported(
 ) -> None:
     if text is not None:
         (tmp_path / config.CONFIG).write_text(text, encoding="utf-8")
+        # umask가 002인 사용자도 권한 검사가 아닌 내용 검사에 걸리게 한다.
+        (tmp_path / config.CONFIG).chmod(0o600)
     with pytest.raises(config.NotifyError, match=message):
         config.load(tmp_path)
 
@@ -729,7 +731,7 @@ def test_notify_commands(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     assert "notify setup" in capsys.readouterr().err
     assert main(["notify", "setup", "--from", "alert@example.com", *data]) == 0
     out = capsys.readouterr().out
-    assert "--notify" in out and str(tmp_path) in out
+    assert "notify schedule" in out
     assert main(["notify", "add", "a@example.com", *data]) == 0
     assert len(list((tmp_path / "outbox").glob("*.eml"))) == 1
     assert main(["notify", "add", "x@evil.org", *data]) == 5
@@ -1111,7 +1113,8 @@ def test_schedule_uses_absolute_paths(tmp_path: Path) -> None:
         assert "Register-ScheduledTask" in lines and "schtasks" not in lines
         assert "-StartWhenAvailable" in lines and "-Settings $settings" in lines
     else:
-        assert lines.splitlines()[1].startswith("0 9 * * * ")
+        assert "systemctl --user enable --now kisa-secmatch.timer" in lines
+        assert any(line.startswith("0 9 * * * ") for line in lines.splitlines())
 
 
 # push 검사

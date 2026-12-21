@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -72,7 +73,27 @@ _BUILDS = {
         program="grype",
         program_sha256="322a7839c1c9f6c1b6ac0aa6b61a7d94139b7f24780b82a05b63caab56d4286b",
     ),
+    # ARM 서버나 VM을 관제 노드로 쓸 때
+    "linux-arm64": Build(
+        archive=f"grype_{VERSION}_linux_arm64.tar.gz",
+        archive_sha256="819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da",
+        program="grype",
+        program_sha256="bd313717cfe7fa6807fed57942b661b02aa1709c77faaf3079a9b217b3a3d98c",
+    ),
 }
+_X86_64 = {"x86_64", "amd64"}
+_ARM64 = {"aarch64", "arm64"}
+
+
+def platform_key(system: str = sys.platform, machine: str = "") -> str:
+    """배포 파일을 고르는 이름. x86-64는 운영체제 이름, 다른 CPU는 그 뒤에 붙인다."""
+    cpu = (machine or platform.machine()).lower()
+    if cpu in _X86_64:
+        return system
+    if cpu in _ARM64:
+        # Windows ARM은 x86-64 프로그램을 에뮬레이션으로 돌린다.
+        return system if system == "win32" else f"{system}-arm64"
+    return f"{system}-{cpu}"
 
 
 class Grype:
@@ -80,9 +101,10 @@ class Grype:
 
     def __init__(self, folder: Path) -> None:
         """``folder``에 프로그램과 자료를 둔다."""
-        build = _BUILDS.get(sys.platform)
+        key = platform_key()
+        build = _BUILDS.get(key)
         if build is None:
-            raise GrypeError(f"Grype를 실행할 수 없는 운영체제입니다: {sys.platform}")
+            raise GrypeError(f"Grype를 실행할 수 없는 운영체제와 CPU입니다: {key}")
         self._build = build
         # 빈 폴더에서 실행하므로 상대 경로를 넘기면 다른 곳을 가리킨다.
         folder = folder.resolve()

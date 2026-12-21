@@ -20,23 +20,29 @@ from kisa_secmatch.batch import (
 from kisa_secmatch.feeds.http import DAY, Fetcher
 from kisa_secmatch.feeds.kisa import KNVD_SAVED
 from kisa_secmatch.grype import VERSION, Grype, GrypeError, Session, remove_leftover
-from kisa_secmatch.inventory import InventoryError, LinuxInfo, collect
-from kisa_secmatch.lock import BusyError, DataLock
+from kisa_secmatch.inventory import (
+    InventoryError,
+    LinuxInfo,
+    collect,
+    local_collector,
+)
+from kisa_secmatch.lock import BusyError, DataLock, FolderError, make_folder
 from kisa_secmatch.models import Verdict
 from kisa_secmatch.notify import deliver, make_sender, notify_failure, ready
 from kisa_secmatch.notify.command import EXIT_NOTIFY, notify_main
-from kisa_secmatch.notify.config import SMTP, NotifyError
+from kisa_secmatch.notify.config import SMTP, NotifyError, write_private
 from kisa_secmatch.notify.config import load as load_settings
 from kisa_secmatch.notify.outbox import OUTBOX
 from kisa_secmatch.output import say as _say
 from kisa_secmatch.report import group, render, render_many
+from kisa_secmatch.runlog import run_log
 from kisa_secmatch.scan import Result
 from kisa_secmatch.store import Store
 
-_SCRIPT = "collector/windows/kisa-sec-collect.ps1"
 _EXIT_INVENTORY = 3
 _EXIT_GRYPE = 4
 _EXIT_BUSY = 6
+_EXIT_OTHER = 1
 # 다른 실행이 이보다 오래 잠그고 있으면 멈춘 것으로 보고 알린다.
 _STUCK = timedelta(hours=6)
 
@@ -53,11 +59,27 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     data: Path = args.data.resolve()
     try:
+        make_folder(data)
+    except FolderError as error:
+        _say(f"오류: {error}", error=True)
+        return _EXIT_OTHER
+    # 다른 점검과 겹쳐 멈춘 것도 기록에 남도록 잠그기 전에 기록을 연다.
+    with run_log(data, argv) as log:
+        code = _locked(args, data)
+        log.note(f"종료 코드 {code}")
+        return code
+
+
+def _locked(args: argparse.Namespace, data: Path) -> int:
+    try:
         # 정기 실행과 직접 실행이 겹치면 Grype 자료나 알림 기록을 서로 지울 수 있다.
         with DataLock(data) as lock:
             if lock.warning:
                 _say(f"주의: {lock.warning}", error=True)
             return _run(args, data)
+    except FolderError as error:
+        _say(f"오류: {error}", error=True)
+        return _EXIT_OTHER
     except BusyError as error:
         _say(f"오류: {error}", error=True)
         since = error.since
@@ -157,7 +179,7 @@ def _scan(args: argparse.Namespace, data: Path) -> int:
     if args.inventory is None:
         source = data / "kisa-sec-inventory.tsv"
         print("설치 목록 수집")
-        collect(Path(__file__).resolve().parents[2] / _SCRIPT, source)
+        collect(local_collector(Path(__file__).resolve().parents[2]), source)
         paths = [source]
     else:
         paths = find_files(args.inventory)
@@ -203,11 +225,12 @@ def _scan(args: argparse.Namespace, data: Path) -> int:
             print(f"주의: 취약점 자료를 지우지 못했습니다: {data / 'grype' / 'db'}")
 
     output = data / "report.html"
+    # 서버별 취약점이 있으므로 본인만 읽게 쓴다(Linux).
     if single:
-        output.write_text(render(checked[0].result, now), encoding="utf-8")
+        write_private(output, render(checked[0].result, now).encode())
         _summary(checked[0].result)
     else:
-        output.write_text(render_many(checked, failed, now), encoding="utf-8")
+        write_private(output, render_many(checked, failed, now).encode())
         _summary_many(checked, failed)
     print(f"결과: {output}")
     notified = _notify(data, checked, failed, now, output) if args.notify else True

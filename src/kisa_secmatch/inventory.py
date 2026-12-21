@@ -2,6 +2,7 @@
 
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -98,13 +99,42 @@ class Inventory:
     components: tuple[Component, ...] = ()
 
 
+# 운영체제마다 이 컴퓨터를 수집하는 스크립트. 저장소 최상위 기준이다.
+COLLECTORS = {
+    "win32": "collector/windows/kisa-sec-collect.ps1",
+    "linux": "collector/linux/kisa-sec-collect.sh",
+}
+_POWERSHELL = Path(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+# Path로 두면 Windows에서 시험할 때 \bin\sh로 바뀐다.
+_SHELL = "/bin/sh"
+
+
+def local_collector(root: Path) -> Path:
+    """이 컴퓨터의 운영체제에 맞는 수집 스크립트.
+
+    Raises:
+        InventoryError: 직접 수집할 수 없는 운영체제일 때.
+    """
+    for prefix, script in COLLECTORS.items():
+        if sys.platform.startswith(prefix):
+            return root / script
+    raise InventoryError(
+        f"이 운영체제({sys.platform})에서는 직접 수집할 수 없습니다. 다른 컴퓨터에서 "
+        "만든 수집 결과를 --inventory로 주세요."
+    )
+
+
 def collect(script: Path, out_file: Path) -> None:
-    """Windows 수집 스크립트를 실행한다."""
+    """수집 스크립트를 실행한다. Windows는 PowerShell, Linux는 sh로 실행한다."""
     if not script.is_file():
         raise InventoryError(f"수집 스크립트가 없습니다: {script}")
-    root = Path(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
-    command = [str(root), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
-    command += ["-File", str(script), "-OutFile", str(out_file)]
+    if script.suffix == ".ps1":
+        command = [str(_POWERSHELL), "-NoProfile", "-NonInteractive"]
+        command += ["-ExecutionPolicy", "Bypass"]
+        command += ["-File", str(script), "-OutFile", str(out_file)]
+    else:
+        # 실행 권한이 없어도 되도록 sh에 넘긴다.
+        command = [_SHELL, str(script), str(out_file)]
     try:
         result = subprocess.run(  # noqa: S603 - 고정된 실행 파일과 내부 경로만 사용
             command, capture_output=True, timeout=_TIMEOUT, check=False
@@ -112,7 +142,7 @@ def collect(script: Path, out_file: Path) -> None:
     except (OSError, subprocess.TimeoutExpired) as error:
         raise InventoryError(f"수집 스크립트를 실행하지 못했습니다: {error}") from error
     if result.returncode != 0:
-        message = result.stderr.decode("ascii", "replace").strip()
+        message = result.stderr.decode("utf-8", "replace").strip()[-500:]
         raise InventoryError(f"수집 실패 (코드 {result.returncode}): {message}")
 
 

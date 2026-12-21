@@ -31,6 +31,22 @@ class BusyError(Exception):
         self.since = since
 
 
+class FolderError(Exception):
+    """data 폴더를 만들거나 쓸 수 없다."""
+
+
+def make_folder(folder: Path) -> None:
+    """data 폴더를 만든다. 서버별 취약점이 들어가므로 새로 만들 때는 본인만 쓰게 한다.
+
+    이미 있는 폴더의 권한은 바꾸지 않는다. 일부러 함께 쓰게 한 폴더일 수 있다.
+    """
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as error:
+        reason = error.strerror or type(error).__name__
+        raise FolderError(f"data 폴더를 쓸 수 없습니다: {folder} ({reason})") from error
+
+
 class DataLock:
     """``with`` 문 안에서 data 폴더를 잠근다."""
 
@@ -48,8 +64,14 @@ class DataLock:
         네트워크 드라이브처럼 잠금을 쓸 수 없는 폴더는 잠그지 않고 계속하되
         ``warning``에 이유를 남긴다. 멈추면 정기 실행이 조용히 서 버린다.
         """
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        file = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o600)
+        make_folder(self._path.parent)
+        try:
+            file = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as error:
+            reason = error.strerror or type(error).__name__
+            raise FolderError(
+                f"data 폴더를 쓸 수 없습니다: {self._path.parent} ({reason})"
+            ) from error
         try:
             _lock(file)
         except OSError as error:
