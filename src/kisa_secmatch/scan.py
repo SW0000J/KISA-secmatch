@@ -133,6 +133,7 @@ class Scanner:
                 system,
                 notices,
                 domestic,
+                today=today,
                 oldest=today - timedelta(days=days),
                 incomplete=incomplete,
             )
@@ -149,6 +150,7 @@ class Scanner:
         notices: list[Notice],
         domestic: list[Notice],
         *,
+        today: date,
         oldest: date,
         incomplete: bool,
     ) -> list[tuple[str, list[Finding]]]:
@@ -172,6 +174,7 @@ class Scanner:
             self._coverage.errors.append,
             [*notices, *domestic],
             self._kev,
+            note=self._coverage.notes.append,
         )
         groups += scan.run(
             system,
@@ -179,6 +182,7 @@ class Scanner:
             microsoft,
             oldest,
             doubt=_INCOMPLETE if incomplete else "",
+            today=today,
         )
         return groups
 

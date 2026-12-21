@@ -17,9 +17,12 @@ from kisa_secmatch.judge.apps import best_fix, combine
 from kisa_secmatch.judge.microsoft import MicrosoftApp, make_judge
 from kisa_secmatch.judge.windows import (
     MicrosoftResult,
+    Support,
+    count_fixes,
     judge_windows,
     msrc_product_name,
     newest_regular_build,
+    servicing_ended,
 )
 from kisa_secmatch.models import Evidence, Finding, Notice, Outcome, Status, Verdict
 from kisa_secmatch.versions import Version, parse
@@ -41,6 +44,7 @@ class MicrosoftScan:
         warn: Callable[[str], None],
         notices: Sequence[Notice],
         exploited: set[str],
+        note: Callable[[str], None] | None = None,
     ) -> None:
         """비교를 준비한다.
 
@@ -49,9 +53,11 @@ class MicrosoftScan:
             warn: 받지 못한 자료를 알리는 함수.
             notices: KISA 공지와 KNVD 공지.
             exploited: 실제 악용이 확인된 취약점.
+            note: 결과를 읽을 때 알아야 할 것을 알리는 함수.
         """
         self._fetcher = fetcher
         self._warn = warn
+        self._note = note or (lambda _: None)
         self._notices = notices
         self._exploited = exploited
         self._related: dict[str, list[Notice]] = {}
@@ -67,6 +73,7 @@ class MicrosoftScan:
         oldest: date,
         *,
         doubt: str = "",
+        today: date | None = None,
     ) -> list[tuple[str, list[Finding]]]:
         """제품마다 이름과 판정을 돌려준다. Windows가 마지막이다.
 
@@ -79,6 +86,7 @@ class MicrosoftScan:
             apps: 비교할 제품.
             oldest: 비교할 KISA 공지의 시작일.
             doubt: KISA 공지를 다 읽지 못했을 때, 안전하다고 할 수 없는 이유.
+            today: 에디션의 지원 기간을 계산할 날짜.
         """
         releases = self._fetch_office(any(app.is_office for app in apps))
         judges = [
@@ -96,6 +104,10 @@ class MicrosoftScan:
             if recent:
                 found = judge_windows(system, updates, document)
                 windows.add(found, newest_regular_build(system, document))
+                # 가장 최근 문서로만 판단한다. 지원이 끝난 Windows는 다음 달 문서에서
+                # 빠지므로, 이 Windows가 나온 이전 문서를 쓰면 알아내지 못한다.
+                if windows.support is None:
+                    windows.support = count_fixes(system, document)
             for judge in judges:
                 judge.add(document)
             located.update(item["CVE"] for item in document["Vulnerability"])
@@ -117,7 +129,7 @@ class MicrosoftScan:
                 findings.append(_check(app.name, app.version, doubt))
             groups.append((f"{app.name} {app.version}".strip(), findings))
         groups.append(
-            (f"Windows {system.build}", self._finish_windows(system, windows))
+            (f"Windows {system.build}", self._finish_windows(system, windows, today))
         )
         self._warn_unlocated(located, failed)
         return groups
@@ -201,7 +213,7 @@ class MicrosoftScan:
             )
 
     def _finish_windows(
-        self, info: WindowsInfo, progress: "_WindowsProgress"
+        self, info: WindowsInfo, progress: "_WindowsProgress", today: date | None
     ) -> list[Finding]:
         name = msrc_product_name(info) or info.product_name
         app = MicrosoftApp(name, info.build, "")
@@ -214,7 +226,26 @@ class MicrosoftScan:
             self._warn(
                 "Microsoft 월간 자료 일부에 이 Windows가 없어 나머지만 비교했습니다."
             )
+        windows_10 = info.installation_type == "Client" and name.startswith(
+            "Windows 10 "
+        )
+        if windows_10 and not re.search(r"\bLTS[BC]\b", info.product_name):
+            self._note(
+                "Windows 10의 일반 버전은 연장 지원(ESU)을 받아야 안내한 업데이트를 "
+                "설치할 수 있습니다. LTSC는 연장 지원 없이 받습니다."
+            )
         found = [self._finding(app, item, MSRC) for item in progress.results.values()]
+        support = progress.support
+        if support and support.ended:
+            # 지원이 끝나면 새 취약점이 자료에 나오지 않아 "영향 없음"만 남는다.
+            found_text = f"수정이 {support.own}건뿐임" if support.own else "수정이 없음"
+            reason = (
+                f"최근 Microsoft 자료에 이 Windows의 {found_text}"
+                f"(다른 Windows는 최대 {support.most}건). 지원이 끝났을 수 있음"
+            )
+            found.append(_check(name, info.build, reason))
+        if today and (reason := servicing_ended(info, today)):
+            found.append(_check(name, info.build, reason))
         return found or [_check(name, info.build, "비교할 취약점 자료를 찾지 못함")]
 
     def _finding(
@@ -244,6 +275,8 @@ class _WindowsProgress:
         self.results: dict[str, MicrosoftResult] = {}
         self.failed = self.found = self.absent = False
         self._installed = parse(build)
+        # 이 Windows가 나온 가장 최근 문서의 수정 건수
+        self.support: Support | None = None
         # 가장 새로운 문서에 나온 일반 누적 업데이트의 가장 높은 빌드
         self._newer: Version | None = None
 
