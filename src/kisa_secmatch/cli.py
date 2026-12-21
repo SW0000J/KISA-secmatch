@@ -116,6 +116,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kisa-secmatch",
         description="KISA 보안공지에 나온 취약점이 이 PC에 있는지 확인합니다.",
+        epilog="알림 메일 설정: kisa-secmatch notify --help",
     )
     parser.add_argument(
         "--inventory",

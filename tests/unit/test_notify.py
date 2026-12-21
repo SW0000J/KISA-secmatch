@@ -715,6 +715,12 @@ def test_linked_outbox_is_refused(tmp_path: Path) -> None:
 # 명령줄
 
 
+def test_main_help_points_to_notify(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    assert "kisa-secmatch notify --help" in capsys.readouterr().out
+
+
 def test_notify_commands(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     data = ["--data", str(tmp_path)]
     assert main(["notify", "list", *data]) == 5
@@ -1101,6 +1107,7 @@ def test_schedule_uses_absolute_paths(tmp_path: Path) -> None:
     assert str(tmp_path) in lines and "--notify" in lines
     if os.name == "nt":
         assert "Register-ScheduledTask" in lines and "schtasks" not in lines
+        assert "-StartWhenAvailable" in lines and "-Settings $settings" in lines
     else:
         assert lines.splitlines()[1].startswith("0 9 * * * ")
 

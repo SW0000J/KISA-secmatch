@@ -22,6 +22,8 @@ uv sync
 uv run pre-commit install
 ```
 
+`pre-commit install`은 커밋 검사와 함께 push 검사도 설치한다. push 검사는 올릴 커밋마다 알림 설정, 비밀번호, 보낸 메일이 들어 있는지 본다(`scripts/check_private.py`). 이전에 설치했다면 다시 실행한다. `data/`에는 수집 결과, 알림 설정, 비밀번호가 있으므로 커밋하지 않는다.
+
 커밋 전 확인:
 
 ```shell

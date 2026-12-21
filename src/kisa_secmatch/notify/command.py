@@ -62,7 +62,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(required=True, metavar="명령")
     made = commands.add_parser(
-        "setup", parents=[common], help="보내는 주소와 받을 수 있는 도메인을 정함"
+        "setup",
+        parents=[common],
+        help="보내는 주소, 받을 수 있는 도메인, 메일 서버를 정함",
     )
     made.add_argument("--from", dest="sender", required=True, help="보내는 주소")
     made.add_argument(
@@ -176,8 +178,10 @@ def schedule_lines(data: Path) -> list[str]:
             "Windows PowerShell (매일 09:00):",
             f"$action = New-ScheduledTaskAction -Execute '{uv}' -Argument '{quoted}'",
             "$trigger = New-ScheduledTaskTrigger -Daily -At 9am",
+            # PC가 꺼져 있어 놓친 실행은 켜졌을 때 돌린다.
+            "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable",
             'Register-ScheduledTask -TaskName "kisa-secmatch" -Action $action '
-            "-Trigger $trigger",
+            "-Trigger $trigger -Settings $settings",
         ]
     return ["Linux cron (crontab -e, 매일 09:00):", f'0 9 * * * "{uv}" {arguments}']
 
