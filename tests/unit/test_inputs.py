@@ -313,6 +313,32 @@ def test_fetch_rejects_wrong_response(tmp_path: Path, status: int, body: bytes) 
     store.close()
 
 
+def test_failed_address_is_not_tried_again_in_one_run(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(503)
+
+    store = Store(tmp_path / "feeds.db")
+    transport = httpx.MockTransport(answer)
+    with Fetcher(store, delay=0, transport=transport) as source:
+        messages = []
+        for _ in range(2):
+            with pytest.raises(FeedError) as caught:
+                source.get("https://example.org/a", max_age=60, parse=good)
+            messages.append(str(caught.value))
+        with pytest.raises(FeedError):
+            source.get("https://example.org/b", max_age=60, parse=good)
+    assert calls.count("https://example.org/a") == 3
+    assert calls.count("https://example.org/b") == 3
+    assert messages[0] == messages[1] == "https://example.org/a: HTTP 503"
+    # 다음 실행에서는 다시 시도한다.
+    with fetcher(store, 200, b"good") as source:
+        assert source.get("https://example.org/a", max_age=60, parse=good) == b"good"
+    store.close()
+
+
 def test_fetch_uses_saved_response(tmp_path: Path) -> None:
     store = Store(tmp_path / "feeds.db")
     with fetcher(store, 200, b"good") as source:

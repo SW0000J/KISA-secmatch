@@ -893,6 +893,8 @@ def test_source_failure_is_reported_for_every_list(site: Site, store: Store) -> 
     site.notice = table(SAFE)
     site.cve_down = True
     results = [item.result for item in scan_many(site, store, *[inventory(NODE)] * 2)]
+    # 받지 못한 원본을 서버마다 다시 시도하지 않는다.
+    assert sum("/api/cve/" in text for text in site.requests) == 3
     for result in results:
         assert verdicts(result, "Node.js") == {Verdict.CHECK}
         assert any("원본을 받지 못했습니다" in e for e in result.coverage.errors)

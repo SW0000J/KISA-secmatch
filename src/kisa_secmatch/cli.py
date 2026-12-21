@@ -63,7 +63,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="경로",
         help=(
             "이 PC 대신 이 수집 결과 파일을 점검 (Linux 서버의 결과도 가능). 파일을 "
-            "여러 개 주거나 폴더를 주면 모두 점검해 한 화면에 모음"
+            "여러 개 주거나, 폴더나 *.tsv 같은 패턴을 주면 모두 점검해 한 화면에 모음"
         ),
     )
     parser.add_argument(

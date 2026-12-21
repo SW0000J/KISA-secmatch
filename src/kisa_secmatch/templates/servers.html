@@ -5,6 +5,12 @@
 <p class="sub">판정 {{ created }} (한국 시간) · 최근 {{ days }}일의 KISA 보안공지 {{ notice_count }}건과 KNVD 공지 {{ domestic_count }}건에 나온 취약점과 비교</p>
 <p class="sub">KISA(한국인터넷진흥원)와 관련 없는 비공식 도구입니다.</p>
 
+{% set incomplete = hosts|selectattr("result.coverage.errors")|list %}
+{% if incomplete %}
+<div class="warn"><strong>빠진 자료가 있어 결과가 완전하지 않은 서버가 {{ incomplete|length }}대 있습니다.</strong> 서버 이름을 눌러 이유를 확인하세요.
+<ul>{% for host in incomplete %}<li><a href="#{{ host.anchor }}">{{ host.label }}</a></li>{% endfor %}</ul>
+</div>
+{% endif %}
 {% if failed %}
 <div class="warn"><strong>읽지 못한 수집 결과가 있어 그 서버는 점검하지 않았습니다.</strong>
 <ul>{% for item in failed %}<li>{{ item.name }}: {{ item.reason }}</li>{% endfor %}</ul>

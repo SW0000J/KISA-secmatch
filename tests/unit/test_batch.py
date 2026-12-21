@@ -132,6 +132,8 @@ def test_summary_lists_every_server() -> None:
     assert '<b class="hot">1건</b>' in top
     assert "빠진 자료 있음" in top
     assert "같은 이름의 서버" not in top and "7일보다 오래됨" not in top
+    assert "결과가 완전하지 않은 서버가 1대 있습니다" in top
+    assert '<li><a href="#host-2">db-01</a></li>' in top
     assert "최근 90일의 KISA 보안공지 3건과 KNVD 공지 2건" in top
     assert '<section id="host-1">' in page and '<section id="host-2">' in page
     # 서버마다 한 대짜리 결과와 같은 내용을 보여 준다.
@@ -148,6 +150,7 @@ def test_update_needed_on_several_servers_is_grouped() -> None:
         checked("d.tsv", "db-01", finding("Go", Verdict.AFFECTED)),
     ]
     top = summary(render_many(hosts, [], NOW))
+    assert "결과가 완전하지 않은" not in top
     assert "여러 서버에 필요한 업데이트" in top
     assert "3대: " in top
     # 한 대에만 필요한 제품은 서버별 결과에서 본다.
