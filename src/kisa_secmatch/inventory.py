@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 FORMAT_VERSION = "1"
-_COLUMNS = {"os": 7, "app": 7, "pkg": 11, "kb": 2, "source": 4}
+_COLUMNS = {"os": 7, "app": 7, "comp": 5, "pkg": 11, "kb": 2, "source": 4}
 _REGISTRY = ("registry-machine64", "registry-machine32", "registry-user")
 _TIMEOUT = 180
 # 실제 값은 200자를 넘지 않는다. 지나치게 긴 값은 버전 비교를 멈추게 할 수 있다.
@@ -27,6 +27,20 @@ class App:
     publisher: str
     scope: str
     file_version: str
+
+
+@dataclass(frozen=True)
+class Component:
+    """설치 목록에 버전이 나오지 않는 Windows 구성 요소.
+
+    ``kind``는 ``office``, ``net4``, ``net35``다. ``channel``은 Office의 업데이트 채널
+    번호나 .NET Framework의 릴리스 번호다.
+    """
+
+    kind: str
+    version: str
+    channel: str
+    products: str
 
 
 @dataclass(frozen=True)
@@ -71,7 +85,7 @@ class LinuxInfo:
 class Inventory:
     """컴퓨터 한 대의 수집 결과.
 
-    Windows는 ``apps``와 ``updates``를, Linux는 ``packages``를 쓴다.
+    Windows는 ``apps``, ``updates``, ``components``를, Linux는 ``packages``를 쓴다.
     """
 
     host: str
@@ -81,6 +95,7 @@ class Inventory:
     packages: tuple[Package, ...]
     updates: frozenset[str]
     warnings: tuple[str, ...]
+    components: tuple[Component, ...] = ()
 
 
 def collect(script: Path, out_file: Path) -> None:
@@ -158,6 +173,7 @@ def parse_inventory(text: str) -> Inventory:
         packages=packages,
         updates=frozenset(row[1] for row in rows if row[0] == "kb"),
         warnings=warnings,
+        components=tuple(Component(*row[1:]) for row in rows if row[0] == "comp"),
     )
 
 

@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from kisa_secmatch.feeds.http import FeedError, Fetcher
-from kisa_secmatch.inventory import App, Inventory, WindowsInfo
+from kisa_secmatch.inventory import App, Component, Inventory, WindowsInfo
 from kisa_secmatch.models import Verdict
 from kisa_secmatch.report import render
 from kisa_secmatch.scan import Result, Scanner
@@ -32,7 +32,10 @@ SAFE = (CVE, "Node.js", "18.19.0 미만", "18.19.0")
 
 def inventory(*apps: App, build: str = "26100.10251") -> Inventory:
     info = WindowsInfo("24H2", build, "Client", "AMD64", "Windows 10 Pro")
-    return Inventory("PC", "2026-12-16T00:00:00Z", info, apps, (), frozenset(), ())
+    net = Component("net4", "4.8.9366.0", "533325", "")
+    return Inventory(
+        "PC", "2026-12-16T00:00:00Z", info, apps, (), frozenset(), (), (net,)
+    )
 
 
 def table(*rows: tuple[str, str, str, str], fixed: str = "해결 버전") -> str:
@@ -184,6 +187,7 @@ def test_patched_products_have_no_findings(site: Site, store: Store) -> None:
     assert not result.coverage.errors
     assert [(item.name, item.count) for item in result.compared] == [
         ("Node.js 22.23.5", 1),
+        (".NET Framework 4.8.1 4.8.9366.0", 0),
         ("Windows 26100.10251", 2),
     ]
 
@@ -366,7 +370,7 @@ def test_text_about_compared_product_adds_nothing(site: Site, store: Store) -> N
 def test_broken_markup_does_not_stop_run(site: Site, store: Store) -> None:
     # Python 버전에 따라 오류가 나기도 하고 주석으로 처리되기도 한다.
     site.notice = "<p><![알림] Node.js</p>"
-    assert len(run(site, store, NODE).compared) == 2
+    assert len(run(site, store, NODE).compared) == 3
 
 
 def test_notice_safe_but_cve_record_affected_needs_check(
@@ -428,6 +432,129 @@ def test_windows_vulnerability_without_build_needs_check(
     site.months["2026-Dec"] = msrc(("CVE-2026-9002", None))
     result = run(site, store, NODE)
     assert verdicts(result, "Windows") == {Verdict.CHECK}
+
+
+def hotpatch_month(cve: str, build: str) -> dict[str, Any]:
+    """핫패치 수정만 적힌 취약점 하나로 월간 문서를 만든다."""
+    document = msrc((cve, build))
+    fix = document["Vulnerability"][0]["Remediations"][0]
+    fix["SubType"] = "Security Hotpatch Update"
+    return document
+
+
+@pytest.mark.parametrize(
+    ("build", "expected"),
+    [
+        # 12월 누적 업데이트를 설치했으면 11월의 수정이 들어 있다.
+        ("26100.10251", set()),
+        ("26100.10300", set()),
+        # 핫패치 기준은 넘었지만 12월 누적 업데이트보다 낮다.
+        ("26100.10000", {Verdict.CHECK}),
+        ("26100.8000", {Verdict.AFFECTED}),
+    ],
+)
+def test_hotpatch_fix_is_in_later_update(
+    site: Site, store: Store, build: str, expected: set[Verdict]
+) -> None:
+    site.months["2026-Nov"] = hotpatch_month("CVE-2026-9000", "26100.9000")
+    result = run(site, store, NODE, build=build)
+    found = {f.verdict for f in result.findings if f.cve == "CVE-2026-9000"}
+    assert found == expected
+
+
+@pytest.mark.parametrize(
+    ("extra", "build", "expected"),
+    [
+        # 12월 문서의 가장 높은 일반 업데이트 빌드와 비교한다.
+        (("CVE-2026-9003", "26100.9500"), "26100.9600", {Verdict.CHECK}),
+        # 핫패치와 다른 계열의 빌드는 일반 누적 업데이트가 아니다.
+        (("CVE-2026-9003", "26200.99999"), "26100.10251", set()),
+        (("CVE-2026-9003", "hotpatch:26100.10300"), "26100.10260", set()),
+    ],
+)
+def test_later_update_is_newest_regular_build(
+    site: Site, store: Store, extra: tuple[str, str], build: str, expected: set[Verdict]
+) -> None:
+    december = site.months["2026-Dec"]
+    cve, fixed = extra
+    added = msrc((cve, fixed.removeprefix("hotpatch:")))["Vulnerability"][0]
+    if fixed.startswith("hotpatch:"):
+        added["Remediations"][0]["SubType"] = "Security Hotpatch Update"
+    december["Vulnerability"].append(added)
+    site.months["2026-Nov"] = hotpatch_month("CVE-2026-9000", "26100.9000")
+    result = run(site, store, NODE, build=build)
+    found = {f.verdict for f in result.findings if f.cve == "CVE-2026-9000"}
+    assert found == expected
+
+
+def test_other_unknown_windows_result_is_kept(site: Site, store: Store) -> None:
+    # 핫패치가 아닌 이유로 판정하지 못한 것은 누적 업데이트로 풀지 않는다.
+    site.months["2026-Nov"] = msrc(("CVE-2026-9000", None))
+    result = run(site, store, NODE, build="26100.10251")
+    found = {f.verdict for f in result.findings if f.cve == "CVE-2026-9000"}
+    assert found == {Verdict.CHECK}
+
+
+def test_hotpatch_fix_is_not_settled_by_same_month(site: Site, store: Store) -> None:
+    # 같은 달 문서의 일반 업데이트에 이 취약점이 없으면 들어 있다고 볼 수 없다.
+    november = msrc(("CVE-2026-9001", "26100.9500"))
+    november["Vulnerability"] += hotpatch_month("CVE-2026-9000", "26100.9000")[
+        "Vulnerability"
+    ]
+    site.months = {"2026-Nov": november, "2026-Oct": msrc(("CVE-2026-8000", "26100.1"))}
+    result = run(site, store, NODE, build="26100.9600")
+    found = {f.verdict for f in result.findings if f.cve == "CVE-2026-9000"}
+    assert found == {Verdict.CHECK}
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        # Microsoft 공지의 "Python"은 Windows에 들어 있는 같은 이름의 구성 요소다.
+        ("MS 10월 보안 위협에 따른 정기 보안 업데이트 권고", set()),
+        ("다른 제품 보안 업데이트 권고", {Verdict.CHECK}),
+    ],
+)
+def test_name_in_microsoft_notice_is_microsoft_product(
+    site: Site, store: Store, title: str, expected: set[Verdict]
+) -> None:
+    site.title = title
+    site.notice = "<p>Python CVE-2026-9000 Python 권한 상승 취약성</p>"
+    python = App(
+        "Python 3.12.10 (64-bit)", "3.12.10150.0", "Python Software Foundation", "", ""
+    )
+    assert verdicts(run(site, store, python), "Python") == expected
+
+
+def test_newer_windows_fix_replaces_older(site: Site, store: Store) -> None:
+    site.months["2026-Nov"] = msrc(("CVE-2026-9001", "26100.9000"))
+    result = run(site, store, NODE, build="26100.10000")
+    assert verdicts(result, "Windows") == {Verdict.AFFECTED}
+
+
+def test_early_document_is_not_used_for_windows(site: Site, store: Store) -> None:
+    early = json.dumps(site.months["2026-Dec"]).replace(WINDOWS, "Azure")
+    site.months["Dec-2026"] = json.loads(early)
+    result = run(site, store, NODE)
+    assert not result.findings
+    assert not result.coverage.errors
+
+
+def test_knvd_notice_is_used_for_microsoft_products(site: Site, store: Store) -> None:
+    site.knvd = [("CVE-2026-7777 | Microsoft OneDrive 취약점", "https://example.org/1")]
+    drive = App("Microsoft OneDrive", "1.0", "Microsoft Corporation", "", "")
+    assert verdicts(run(site, store, drive), "OneDrive") == {Verdict.CHECK}
+
+
+def test_windows_is_compared_beyond_kisa_notices(site: Site, store: Store) -> None:
+    # 다른 제품의 결과와 달리 Windows는 KISA 공지에 없는 취약점도 비교한다.
+    wsl = App("Windows Subsystem for Linux", "3.0", "Microsoft Corporation", "", "")
+    result = run(site, store, wsl, build="26100.10100")
+    assert verdicts(result, "Windows 11") == {Verdict.AFFECTED}
+    flags = {item.name: item.windows for item in result.compared}
+    assert flags["Windows 26100.10100"]
+    assert not flags["Windows Subsystem for Linux 3.0"]
+    assert not result.coverage.unmapped
 
 
 def test_month_without_this_windows_keeps_other_month(site: Site, store: Store) -> None:

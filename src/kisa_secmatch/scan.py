@@ -1,13 +1,12 @@
 """자료를 모아 설치 목록 전체를 판정한다."""
 
+import re
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
-from datetime import date
-from typing import Any
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
 
 from kisa_secmatch.feeds.http import FeedError, Fetcher, NotFoundError
 from kisa_secmatch.feeds.kisa import fetch_knvd, fetch_notices
-from kisa_secmatch.feeds.msrc import fetch_months
 from kisa_secmatch.feeds.vulns import fetch_cve, fetch_kev
 from kisa_secmatch.grype import GrypeError
 from kisa_secmatch.inventory import Inventory, LinuxInfo, WindowsInfo
@@ -30,7 +29,7 @@ from kisa_secmatch.judge.linux import (
     to_sbom,
 )
 from kisa_secmatch.judge.linux_packages import UNCOMPARED, Source, select
-from kisa_secmatch.judge.windows import judge_windows, msrc_product_name
+from kisa_secmatch.judge.microsoft import find_apps
 from kisa_secmatch.models import (
     Coverage,
     CveRecord,
@@ -40,12 +39,16 @@ from kisa_secmatch.models import (
     Verdict,
 )
 from kisa_secmatch.products import Installed, Product, load_products, match_apps
+from kisa_secmatch.scan_microsoft import (
+    MSRC,
+    OFFICE,
+    MicrosoftScan,
+    is_microsoft_notice,
+)
 from kisa_secmatch.versions import Version
 
-_MSRC_MONTHS = 2
-_MSRC_PAGE = "https://msrc.microsoft.com/update-guide/vulnerability/"
 _MAX_FAILURES = 3
-_ORIGINALS = {"CVE 원본", "MSRC"}
+_ORIGINALS = {"CVE 원본", MSRC, OFFICE}
 _NO_NAME = {"", "n/a", "unknown", "unspecified"}
 _INCOMPLETE = "공지 일부를 읽지 못해 빠진 취약점이 있을 수 있음 (위의 경고 참고)"
 
@@ -125,7 +128,14 @@ class Scanner:
         self._kev = self._try("실제 악용 목록", lambda: fetch_kev(self._fetcher), set())
         system = inventory.system
         if isinstance(system, WindowsInfo):
-            groups = self._judge_pc(inventory, system, notices, domestic, incomplete)
+            groups = self._judge_pc(
+                inventory,
+                system,
+                notices,
+                domestic,
+                oldest=today - timedelta(days=days),
+                incomplete=incomplete,
+            )
         else:
             groups = self._judge_linux(inventory, system, [*notices, *domestic])
             if incomplete:
@@ -138,9 +148,15 @@ class Scanner:
         system: WindowsInfo,
         notices: list[Notice],
         domestic: list[Notice],
+        *,
+        oldest: date,
         incomplete: bool,
     ) -> list[tuple[str, list[Finding]]]:
-        installed, self._coverage.unmapped = match_apps(inventory, load_products())
+        microsoft, used = find_apps(inventory)
+        others = tuple(app for app in inventory.apps if app not in used)
+        installed, self._coverage.unmapped = match_apps(
+            replace(inventory, apps=others), load_products()
+        )
         groups: list[tuple[str, list[Finding]]] = []
         for item in installed:
             name = f"{item.product.name} {item.version_text}"
@@ -150,9 +166,20 @@ class Scanner:
                 # 읽지 못한 공지가 이 제품의 것일 수 있다.
                 found.append(_check(item, _INCOMPLETE))
             groups.append((name, found))
-        self._progress("판정: Windows (자료가 커서 시간이 걸림)")
-        windows = self._judge_windows(system, inventory.updates, notices)
-        groups.append((f"Windows {system.build}", windows))
+        self._progress("판정: Windows와 Microsoft 제품 (자료가 커서 시간이 걸림)")
+        scan = MicrosoftScan(
+            self._fetcher,
+            self._coverage.errors.append,
+            [*notices, *domestic],
+            self._kev,
+        )
+        groups += scan.run(
+            system,
+            inventory.updates,
+            microsoft,
+            oldest,
+            doubt=_INCOMPLETE if incomplete else "",
+        )
         return groups
 
     def _judge_linux(
@@ -235,7 +262,7 @@ class Scanner:
                 name,
                 sum(bool(f.evidence) for f in members),
                 unsure=any(f.verdict is Verdict.CHECK for f in members),
-                windows=name.startswith("Windows "),
+                windows=_is_windows(name),
             )
             for name, members in groups
         ]
@@ -402,58 +429,10 @@ class Scanner:
             fix=best_fix(evidence),
         )
 
-    def _judge_windows(
-        self, info: WindowsInfo, updates: frozenset[str], notices: Iterable[Notice]
-    ) -> list[Finding]:
-        name = msrc_product_name(info) or info.product_name
 
-        def check(reason: str) -> list[Finding]:
-            return [Finding(name, info.build, "", Verdict.CHECK, reason, ())]
-
-        documents: list[dict[str, Any]] = self._try(
-            "Microsoft 보안 업데이트",
-            lambda: fetch_months(self._fetcher, _MSRC_MONTHS),
-            [],
-        )
-        if not documents:
-            return check("Microsoft 자료를 받지 못함")
-        by_cve: dict[str, list[Notice]] = {}
-        for notice in notices:
-            for cve in notice.cves:
-                by_cve.setdefault(cve, []).append(notice)
-
-        findings: dict[str, Finding] = {}
-        known = missing = False
-        for document in documents:
-            results = judge_windows(info, updates, document)
-            known = known or results is not None
-            missing = missing or results is None
-            for result in results or []:
-                if result.cve in findings:
-                    continue
-                outcome = result.outcome
-                page = _MSRC_PAGE + result.cve
-                evidence = [Evidence("MSRC", outcome.reason, page, outcome)]
-                verdict, reason = combine(evidence)
-                findings[result.cve] = Finding(
-                    product=name,
-                    installed=info.build,
-                    cve=result.cve,
-                    verdict=verdict,
-                    reason=reason,
-                    evidence=tuple(evidence),
-                    notices=tuple(by_cve.get(result.cve, [])),
-                    exploited=result.cve in self._kev,
-                    fix=" ".join(filter(None, [best_fix(evidence), result.update])),
-                )
-        if not known:
-            return check("Microsoft 자료에 없는 Windows 버전. 지원이 끝났을 수 있음")
-        if missing:
-            warning = (
-                "Microsoft 월간 자료 일부에 이 Windows가 없어 나머지만 비교했습니다."
-            )
-            self._coverage.errors.append(warning)
-        return list(findings.values()) or check("비교할 취약점 자료를 찾지 못함")
+def _is_windows(name: str) -> bool:
+    """Windows 자체의 결과인지 확인한다. 이 결과만 KISA 공지로 한정하지 않는다."""
+    return re.fullmatch(r"Windows [\d.]+", name) is not None
 
 
 def _linked_cves(product: Product, notice: Notice) -> tuple[list[str], bool]:
@@ -501,6 +480,10 @@ def _possible_mentions(product: Product, notice: Notice, matched: bool) -> list[
         f"공지의 제품 이름 '{name[:80]}'이 이 제품인지 확인하지 못함"
         for name in sorted(names)
     ]
+    if is_microsoft_notice(notice):
+        # Microsoft의 정기 공지에 나오는 "Python"은 Windows에 들어 있는 같은 이름의
+        # 구성 요소다. 이 공지의 취약점은 Windows와 Microsoft 제품에서 비교한다.
+        return reasons
     if product.mentioned_in(notice.unread):
         reasons.append("공지의 해석하지 못한 내용에 제품 이름이 있음")
     elif not matched and not names and product.mentioned_in(notice.title):
