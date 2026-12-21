@@ -3,6 +3,7 @@
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from kisa_secmatch.inventory import WindowsInfo
@@ -25,6 +26,13 @@ _SUPPORTED_SHARE = 0.2
 # 수정이 이보다 적은 달은 비율로 판단하기에 건수가 너무 적다.
 _ENOUGH_FIXES = 20
 _WINDOWS_PRODUCT = re.compile(r"Windows (?:10|11|Server) .{1,80}", re.IGNORECASE)
+# Microsoft의 서비스 정책. 하반기에 나오는 버전은 Home, Pro, Pro Education, Pro for
+# Workstations, SE가 24개월, Enterprise, Education, IoT Enterprise가 36개월 지원된다.
+# https://learn.microsoft.com/lifecycle/faq/windows
+_LONG_EDITION = re.compile(r"\b(?:Enterprise|Education)\b")
+_SHORT_EDITION = re.compile(r"\bPro Education\b|\bSE\b")
+_LONG_TERM = re.compile(r"\bLTS[BC]\b")
+_SECOND_HALF = re.compile(r"(\d\d)H2")
 
 type Fix = Mapping[str, Any]
 
@@ -67,6 +75,37 @@ def windows_release(info: WindowsInfo) -> str | None:
         return f"Windows {10 if old else 11} version {info.display_version}"
     name = msrc_product_name(info)
     return name.removesuffix(" (Server Core installation)") if name else None
+
+
+def servicing_ended(info: WindowsInfo, today: date) -> str:
+    """에디션의 지원 기간이 끝났으면 이유를 돌려준다. 아니면 빈 문자열이다.
+
+    같은 버전이라도 Enterprise가 지원 중이면 자료에 수정이 계속 나오므로, 수정
+    건수로는 Home과 Pro의 지원 종료를 알 수 없다.
+    """
+    if info.installation_type != "Client" or _LONG_TERM.search(info.product_name):
+        return ""
+    if int(info.build.split(".")[0]) < _FIRST_WINDOWS_11:
+        if info.display_version in ("22H2", ""):
+            return ""
+        # Windows 10은 22H2가 마지막 버전이고, 일반 에디션은 22H2만 연장 지원을 받는다.
+        version = info.display_version
+        return f"LTSC가 아닌 Windows 10은 22H2만 지원됨. {version}는 지원이 끝남"
+    match = _SECOND_HALF.fullmatch(info.display_version)
+    if match is None:
+        return ""
+    long = _LONG_EDITION.search(info.product_name) and not _SHORT_EDITION.search(
+        info.product_name
+    )
+    # 10월이나 11월에 끝나므로 그달이 지난 뒤에 알린다.
+    last = date(2000 + int(match.group(1)) + (3 if long else 2), 11, 30)
+    if today <= last:
+        return ""
+    months = 36 if long else 24
+    return (
+        f"이 에디션의 {info.display_version}는 지원 기간({months}개월)이 "
+        f"{last.year}년에 끝남. 새 버전으로 업데이트해야 함"
+    )
 
 
 @dataclass(frozen=True)

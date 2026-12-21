@@ -31,7 +31,8 @@ SAFE = (CVE, "Node.js", "18.19.0 미만", "18.19.0")
 
 
 def inventory(*apps: App, build: str = "26100.10251") -> Inventory:
-    info = WindowsInfo("24H2", build, "Client", "AMD64", "Windows 10 Pro")
+    # 24H2의 Pro는 2026년 10월에 지원이 끝났다. 판정 시험에는 지원 중인 에디션을 쓴다.
+    info = WindowsInfo("24H2", build, "Client", "AMD64", "Windows 10 Enterprise")
     net = Component("net4", "4.8.9366.0", "533325", "")
     return Inventory(
         "PC", "2026-12-16T00:00:00Z", info, apps, (), frozenset(), (), (net,)
@@ -610,6 +611,41 @@ def test_windows_10_needs_extended_support(site: Site, store: Store) -> None:
             target, today=date(2026, 12, 16), days=30
         )
     assert any("연장 지원" in note for note in result.coverage.notes)
+
+
+def test_ended_edition_is_reported(site: Site, store: Store) -> None:
+    # 같은 24H2라도 Enterprise가 지원 중이면 자료에 수정이 계속 나온다.
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(site)) as fetcher:
+        info = WindowsInfo("24H2", "26100.10251", "Client", "AMD64", "Windows 10 Pro")
+        target = Inventory(
+            "PC", "2026-12-16T00:00:00Z", info, (NODE,), (), frozenset(), ()
+        )
+        result = Scanner(fetcher, lambda _: None).run(
+            target, today=date(2026, 12, 16), days=30
+        )
+    reasons = [f.reason for f in result.findings if f.product.startswith("Windows")]
+    assert any("24개월" in reason for reason in reasons)
+
+
+def test_long_term_windows_10_needs_no_extended_support(
+    site: Site, store: Store
+) -> None:
+    text = json.dumps(site.months).replace(
+        WINDOWS, "Windows 10 Version 1809 for x64-based Systems"
+    )
+    site.months = json.loads(text.replace("10.0.26100.", "10.0.17763."))
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(site)) as fetcher:
+        info = WindowsInfo(
+            "1809", "17763.10251", "Client", "AMD64", "Windows 10 Enterprise LTSC 2019"
+        )
+        target = Inventory(
+            "PC", "2026-12-16T00:00:00Z", info, (NODE,), (), frozenset(), ()
+        )
+        result = Scanner(fetcher, lambda _: None).run(
+            target, today=date(2026, 12, 16), days=30
+        )
+    assert verdicts(result, "Windows") == set()
+    assert not any("연장 지원" in note for note in result.coverage.notes)
 
 
 def test_older_month_does_not_decide_support(site: Site, store: Store) -> None:

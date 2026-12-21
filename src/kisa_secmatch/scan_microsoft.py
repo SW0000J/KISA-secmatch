@@ -22,6 +22,7 @@ from kisa_secmatch.judge.windows import (
     judge_windows,
     msrc_product_name,
     newest_regular_build,
+    servicing_ended,
 )
 from kisa_secmatch.models import Evidence, Finding, Notice, Outcome, Status, Verdict
 from kisa_secmatch.versions import Version, parse
@@ -72,6 +73,7 @@ class MicrosoftScan:
         oldest: date,
         *,
         doubt: str = "",
+        today: date | None = None,
     ) -> list[tuple[str, list[Finding]]]:
         """제품마다 이름과 판정을 돌려준다. Windows가 마지막이다.
 
@@ -84,6 +86,7 @@ class MicrosoftScan:
             apps: 비교할 제품.
             oldest: 비교할 KISA 공지의 시작일.
             doubt: KISA 공지를 다 읽지 못했을 때, 안전하다고 할 수 없는 이유.
+            today: 에디션의 지원 기간을 계산할 날짜.
         """
         releases = self._fetch_office(any(app.is_office for app in apps))
         judges = [
@@ -126,7 +129,7 @@ class MicrosoftScan:
                 findings.append(_check(app.name, app.version, doubt))
             groups.append((f"{app.name} {app.version}".strip(), findings))
         groups.append(
-            (f"Windows {system.build}", self._finish_windows(system, windows))
+            (f"Windows {system.build}", self._finish_windows(system, windows, today))
         )
         self._warn_unlocated(located, failed)
         return groups
@@ -210,7 +213,7 @@ class MicrosoftScan:
             )
 
     def _finish_windows(
-        self, info: WindowsInfo, progress: "_WindowsProgress"
+        self, info: WindowsInfo, progress: "_WindowsProgress", today: date | None
     ) -> list[Finding]:
         name = msrc_product_name(info) or info.product_name
         app = MicrosoftApp(name, info.build, "")
@@ -223,7 +226,10 @@ class MicrosoftScan:
             self._warn(
                 "Microsoft 월간 자료 일부에 이 Windows가 없어 나머지만 비교했습니다."
             )
-        if info.installation_type == "Client" and name.startswith("Windows 10 "):
+        windows_10 = info.installation_type == "Client" and name.startswith(
+            "Windows 10 "
+        )
+        if windows_10 and not re.search(r"\bLTS[BC]\b", info.product_name):
             self._note(
                 "Windows 10의 일반 버전은 연장 지원(ESU)을 받아야 안내한 업데이트를 "
                 "설치할 수 있습니다. LTSC는 연장 지원 없이 받습니다."
@@ -237,6 +243,8 @@ class MicrosoftScan:
                 f"최근 Microsoft 자료에 이 Windows의 {found_text}"
                 f"(다른 Windows는 최대 {support.most}건). 지원이 끝났을 수 있음"
             )
+            found.append(_check(name, info.build, reason))
+        if today and (reason := servicing_ended(info, today)):
             found.append(_check(name, info.build, reason))
         return found or [_check(name, info.build, "비교할 취약점 자료를 찾지 못함")]
 

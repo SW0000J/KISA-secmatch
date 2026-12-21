@@ -1,12 +1,17 @@
 """제품 연결, 자료 합치기, Windows 판정 시험."""
 
+from datetime import date
 from typing import Any
 
 import pytest
 
 from kisa_secmatch.inventory import App, WindowsInfo
 from kisa_secmatch.judge.apps import combine, cve_evidence, kisa_evidence
-from kisa_secmatch.judge.windows import judge_windows, msrc_product_name
+from kisa_secmatch.judge.windows import (
+    judge_windows,
+    msrc_product_name,
+    servicing_ended,
+)
 from kisa_secmatch.models import (
     CveRecord,
     Evidence,
@@ -459,3 +464,39 @@ def test_windows_not_in_document_is_none() -> None:
 )
 def test_msrc_product_name(info: WindowsInfo, expected: str | None) -> None:
     assert msrc_product_name(info) == expected
+
+
+DAY = date(2026, 12, 21)
+
+
+@pytest.mark.parametrize(
+    ("version", "build", "kind", "edition", "today", "ended"),
+    [
+        # Home과 Pro는 24개월, Enterprise와 Education은 36개월
+        ("24H2", "26100.1", "Client", "Windows 10 Pro", DAY, True),
+        ("24H2", "26100.1", "Client", "Windows 10 Home", date(2026, 11, 30), False),
+        ("24H2", "26100.1", "Client", "Windows 10 Home", date(2026, 12, 1), True),
+        ("24H2", "26100.1", "Client", "Windows 10 Pro Education", DAY, True),
+        ("24H2", "26100.1", "Client", "Windows 10 Pro for Workstations", DAY, True),
+        ("24H2", "26100.1", "Client", "Windows 10 Enterprise", DAY, False),
+        ("24H2", "26100.1", "Client", "Windows 10 Education", DAY, False),
+        ("24H2", "26100.1", "Client", "Windows 10 Enterprise", date(2027, 12, 1), True),
+        ("23H2", "22631.1", "Client", "Windows 10 Pro", date(2025, 12, 1), True),
+        ("25H2", "26200.1", "Client", "Windows 10 Pro", DAY, False),
+        # 장기 지원 버전과 하반기가 아닌 버전은 이 정책을 따르지 않는다.
+        ("24H2", "26100.1", "Client", "Windows 10 Enterprise LTSC 2024", DAY, False),
+        ("26H1", "28000.1", "Client", "Windows 10 Pro", date(2030, 1, 1), False),
+        ("24H2", "26100.1", "Server", "Windows Server 2025 Standard", DAY, False),
+        # Windows 10의 일반 에디션은 22H2만 연장 지원을 받는다.
+        ("21H2", "19044.1", "Client", "Windows 10 Enterprise", DAY, True),
+        ("21H2", "19044.1", "Client", "Windows 10 Enterprise LTSC 2021", DAY, False),
+        ("1607", "14393.1", "Client", "Windows 10 Enterprise 2016 LTSB", DAY, False),
+        ("22H2", "19045.1", "Client", "Windows 10 Home", DAY, False),
+        ("", "17763.1", "Client", "Windows 10 Enterprise", DAY, False),
+    ],
+)
+def test_servicing_ended(
+    version: str, build: str, kind: str, edition: str, today: date, ended: bool
+) -> None:
+    info = WindowsInfo(version, build, kind, "AMD64", edition)
+    assert bool(servicing_ended(info, today)) is ended
