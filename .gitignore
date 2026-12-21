@@ -25,7 +25,14 @@ notify*.toml
 notify-state*.json
 smtp*.toml
 smtp*.json
+smtp*.txt
+smtp*.properties
+smtp*.yml
+smtp*.yaml
+smtp*.ini
+smtp*.cfg
 *.secret
+*.secret.*
 *.eml
 .kisa-secmatch.lock
 *.tmp

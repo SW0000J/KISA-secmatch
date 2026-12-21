@@ -48,6 +48,10 @@ ROOT = Path(__file__).resolve().parents[2]
         "data/outbox/20261221-1.eml",
         "saved.eml",
         "data/notify.toml.tmp",
+        "data/smtp.secret",
+        "smtp.secret.txt",
+        "deploy/smtp.properties",
+        "smtp.yml",
         "data/.kisa-secmatch.lock",
     ],
 )
@@ -67,6 +71,8 @@ def test_notify_files_are_ignored(path: str) -> None:
         "src/kisa_secmatch/notify/config.py",
         "src/kisa_secmatch/notify/outbox.py",
         "src/kisa_secmatch/notify/outbox/__init__.py",
+        "src/kisa_secmatch/notify/smtp.py",
+        "tests/unit/test_smtp.py",
         "src/kisa_secmatch/lock.py",
         "scripts/check_private.py",
         "tests/unit/test_notify.py",
@@ -171,9 +177,26 @@ def test_same_address_is_added_once_and_removed(tmp_path: Path) -> None:
         (None, "notify setup"),
         ("[sender\n", "읽지 못했습니다"),
         (
-            '[sender]\nmethod = "smtp"\nfrom = "a@example.com"\n'
+            '[sender]\nmethod = "pop3"\nfrom = "a@example.com"\n'
             '[recipients]\nallowed_domains = ["example.com"]\naddresses = []\n',
             "지원하지",
+        ),
+        (
+            '[sender]\nmethod = "smtp"\nfrom = "a@example.com"\n'
+            '[recipients]\nallowed_domains = ["example.com"]\naddresses = []\n',
+            "형식",
+        ),
+        (
+            '[sender]\nmethod = "smtp"\nfrom = "a@example.com"\nhost = "mail.example.com"\n'
+            'port = "587"\nsecurity = "starttls"\nuser = "a"\n'
+            '[recipients]\nallowed_domains = ["example.com"]\naddresses = []\n',
+            "포트",
+        ),
+        (
+            '[sender]\nmethod = "smtp"\nfrom = "a@example.com"\nhost = "mail.example.com"\n'
+            'port = 25\nsecurity = "none"\nuser = "a"\n'
+            '[recipients]\nallowed_domains = ["example.com"]\naddresses = []\n',
+            "암호화",
         ),
         ('[sender]\nmethod = "file"\n', "형식"),
         (
@@ -799,7 +822,7 @@ def test_unsent_mail_gives_code_5(
             return {str(item["To"]): "거부됨" for item in messages}
 
     monkeypatch.setattr(cli, "scan_all", scan_all)
-    monkeypatch.setattr(cli, "FileSender", Failing)
+    monkeypatch.setattr(cli, "make_sender", lambda *_: Failing())
     arguments = [
         "--inventory",
         str(WINDOWS),

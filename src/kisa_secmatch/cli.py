@@ -23,10 +23,11 @@ from kisa_secmatch.grype import VERSION, Grype, GrypeError, Session, remove_left
 from kisa_secmatch.inventory import InventoryError, LinuxInfo, collect
 from kisa_secmatch.lock import BusyError, DataLock
 from kisa_secmatch.models import Verdict
-from kisa_secmatch.notify import deliver, notify_failure, ready
+from kisa_secmatch.notify import deliver, make_sender, notify_failure, ready
 from kisa_secmatch.notify.command import EXIT_NOTIFY, notify_main
-from kisa_secmatch.notify.config import NotifyError
-from kisa_secmatch.notify.outbox import FileSender
+from kisa_secmatch.notify.config import SMTP, NotifyError
+from kisa_secmatch.notify.config import load as load_settings
+from kisa_secmatch.notify.outbox import OUTBOX
 from kisa_secmatch.output import say as _say
 from kisa_secmatch.report import group, render, render_many
 from kisa_secmatch.scan import Result
@@ -95,7 +96,8 @@ def _run(args: argparse.Namespace, data: Path) -> int:
 def _failure(data: Path, reason: str) -> None:
     now = datetime.now(UTC)
     try:
-        outcome = notify_failure(data, reason, now, FileSender(data, now))
+        sender = make_sender(data, load_settings(data), now)
+        outcome = notify_failure(data, reason, now, sender)
     except Exception as error:  # noqa: BLE001 - 원래 오류를 가리지 않는다.
         _say(
             f"주의: 실패 알림을 보내지 못함: {type(error).__name__}: {error}",
@@ -225,14 +227,23 @@ def _notify(
 ) -> bool:
     """알림을 보낸다. 모든 받는 사람에게 보냈으면 True다."""
     try:
-        outcome = deliver(data, checked, failed, now, output, FileSender(data, now))
+        settings = ready(data)
+        sender = make_sender(data, settings, now)
+        outcome = deliver(data, checked, failed, now, output, sender)
     except (NotifyError, OSError) as error:
         _say(f"오류: 알림을 보내지 못함: {error}", error=True)
         return False
     for warning in outcome.warnings:
         _say(f"주의: {warning}", error=True)
     if outcome.sent:
-        _say(f"알림을 보냄: {', '.join(outcome.sent)} (보낸 메일: {data / 'outbox'})")
+        if settings.method == SMTP:
+            _say(f"알림을 보냄: {', '.join(outcome.sent)}")
+        else:
+            # 메일 서버를 정하지 않았으면 실제로 보내지 않았다.
+            outbox = data / OUTBOX
+            _say(
+                f"알림 메일을 저장함 (보내지 않음): {', '.join(outcome.sent)} ({outbox})"
+            )
     if outcome.skipped:
         _say(f"새로 알릴 것이 없음: {', '.join(outcome.skipped)}")
     for address, problem in outcome.failed.items():

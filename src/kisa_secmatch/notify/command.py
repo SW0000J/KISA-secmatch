@@ -7,9 +7,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from kisa_secmatch.lock import BusyError, DataLock
-from kisa_secmatch.notify import Outcome, send_notice
-from kisa_secmatch.notify.config import CONFIG, NotifyError, add, load, remove, setup
-from kisa_secmatch.notify.outbox import OUTBOX, FileSender
+from kisa_secmatch.notify import Outcome, make_sender, send_notice
+from kisa_secmatch.notify.config import (
+    CONFIG,
+    PASSWORD_ENV,
+    PASSWORD_FILE,
+    SECURITIES,
+    SMTP,
+    NotifyError,
+    add,
+    check_server,
+    load,
+    read_password,
+    remove,
+    setup,
+)
+from kisa_secmatch.notify.outbox import OUTBOX
+from kisa_secmatch.notify.smtp import probe
 from kisa_secmatch.output import say
 
 EXIT_NOTIFY = 5
@@ -38,7 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kisa-secmatch notify",
         description=(
-            "새로 생긴 취약점을 알릴 주소를 관리합니다. 지금은 메일 서버로 보내지 않고 "
+            "새로 생긴 취약점을 알릴 주소를 관리합니다. 메일 서버를 정하지 않으면 "
             f"data/{OUTBOX} 폴더에 .eml 파일로 저장합니다."
         ),
     )
@@ -58,7 +72,39 @@ def _parser() -> argparse.ArgumentParser:
         metavar="도메인",
         help="받는 주소로 허용할 도메인. 여러 번 줄 수 있음 (기본: 보내는 주소의 도메인)",
     )
+    made.add_argument(
+        "--smtp", metavar="서버", help="보내는 메일 서버. 없으면 outbox에 .eml로 저장"
+    )
+    made.add_argument(
+        "--port", type=int, help="메일 서버 포트 (기본: ssl 465, starttls 587)"
+    )
+    made.add_argument(
+        "--security",
+        choices=sorted(SECURITIES),
+        default="starttls",
+        help="암호화 방식 (기본: starttls)",
+    )
+    made.add_argument("--user", help="메일 서버 로그인 계정 (기본: 보내는 주소)")
+    made.add_argument(
+        "--cafile",
+        metavar="파일",
+        help="사내 인증 기관의 인증서 파일 (절대 경로). 서버 인증서 검증은 끄지 않음",
+    )
+    made.add_argument(
+        "--no-smtp",
+        action="store_true",
+        help="메일 서버 설정을 지우고 outbox에 .eml로 저장",
+    )
     made.set_defaults(handler=_setup)
+    probed = commands.add_parser(
+        "probe",
+        parents=[common],
+        help="메일 서버에 연결해 암호화와 로그인 방식을 확인 (메일은 보내지 않음)",
+    )
+    probed.add_argument(
+        "--login", action="store_true", help="비밀번호로 로그인까지 해 봄"
+    )
+    probed.set_defaults(handler=_probe)
     added = commands.add_parser(
         "add", parents=[common], help="받는 주소를 등록하고 확인 메일을 보냄"
     )
@@ -77,9 +123,35 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _setup(args: argparse.Namespace, data: Path) -> int:
-    settings, outside = setup(data, args.sender, args.allow)
+    server = None
+    if args.smtp:
+        server = check_server(
+            args.smtp,
+            args.port,
+            args.security,
+            args.user or args.sender,
+            args.cafile or "",
+        )
+    elif not args.no_smtp:
+        # 허용 도메인만 바꾸려고 다시 실행해도 메일 서버 설정이 사라지지 않게 한다.
+        try:
+            server = load(data).server
+        except NotifyError:
+            server = None
+    settings, outside = setup(data, args.sender, args.allow, server)
     say(f"설정을 저장함: {data / CONFIG} (저장소에는 올라가지 않음)")
     say(f"보내는 주소: {settings.sender}")
+    if settings.server:
+        found = settings.server
+        say(
+            f"메일 서버: {found.host}:{found.port} ({found.security}), 계정 {found.user}"
+        )
+        say(
+            f"비밀번호는 환경 변수 {PASSWORD_ENV}나 {data / PASSWORD_FILE} 파일에 "
+            "직접 넣으세요. 설정 파일에는 쓰지 않습니다."
+        )
+    else:
+        say(f"메일 서버를 정하지 않아 {data / OUTBOX}에 .eml로 저장합니다.")
     say(f"허용 도메인: {', '.join(settings.allowed_domains)}")
     for address in outside:
         say(f"주의: 허용 도메인이 아니라 보내지 않게 된 주소: {address}", error=True)
@@ -119,10 +191,10 @@ def _add(args: argparse.Namespace, data: Path) -> int:
         "정기 점검에서 새로 업데이트가 필요한 취약점이 생기면 알립니다.\n"
         f"알림을 그만 받으려면: kisa-secmatch notify remove {address}\n"
     )
-    outcome = send_notice(
-        data, [address], "알림 받는 주소로 등록됨", text, now, FileSender(data, now)
-    )
-    return _report(outcome, data)
+    settings = load(data)
+    sender = make_sender(data, settings, now)
+    outcome = send_notice(data, [address], "알림 받는 주소로 등록됨", text, now, sender)
+    return _report(outcome, data, settings.method)
 
 
 def _remove(args: argparse.Namespace, data: Path) -> int:
@@ -131,10 +203,37 @@ def _remove(args: argparse.Namespace, data: Path) -> int:
     return 0
 
 
+def _probe(args: argparse.Namespace, data: Path) -> int:
+    settings = load(data)
+    server = settings.server
+    if server is None:
+        raise NotifyError(
+            "메일 서버가 설정되지 않았습니다. notify setup --smtp 서버 로 정하세요."
+        )
+    password = read_password(data) if args.login else None
+    found = probe(server, password, settings.sender)
+    say(f"연결함: {server.host}:{server.port} ({server.security})")
+    say(f"암호화: {found.tls or '알 수 없음'}, 서버 인증서: {found.certificate or '-'}")
+    say(f"로그인 방식: {', '.join(found.logins) or '알리지 않음'}")
+    if not found.logins:
+        say("주의: 서버가 로그인 방식을 알리지 않았습니다. 보내지 못할 수 있습니다.")
+    if args.login:
+        say(f"로그인 성공: {server.user}")
+        say(f"보내는 주소를 받음: {settings.sender}")
+    return 0
+
+
 def _list(args: argparse.Namespace, data: Path) -> int:
     settings = load(data)
     say(f"설정 파일: {data / CONFIG}")
-    say(f"보내는 방식: {settings.method} ({data / OUTBOX}에 .eml로 저장)")
+    if settings.server:
+        found = settings.server
+        say(
+            f"보내는 방식: 메일 서버 {found.host}:{found.port} "
+            f"({found.security}), 계정 {found.user}"
+        )
+    else:
+        say(f"보내는 방식: 파일 ({data / OUTBOX}에 .eml로 저장)")
     say(f"보내는 주소: {settings.sender}")
     say(f"허용 도메인: {', '.join(settings.allowed_domains)}")
     say(f"받는 주소 {len(settings.recipients)}개")
@@ -148,18 +247,19 @@ def _test(args: argparse.Namespace, data: Path) -> int:
     settings = load(data)
     now = datetime.now(UTC)
     text = "KISA-secmatch 알림 시험 메일입니다. 이 메일이 보이면 알림을 받을 수 있습니다.\n"
-    outcome = send_notice(
-        data, settings.recipients, "시험 메일", text, now, FileSender(data, now)
-    )
+    sender = make_sender(data, settings, now)
+    outcome = send_notice(data, settings.recipients, "시험 메일", text, now, sender)
     if not outcome.sent and not outcome.failed:
         raise NotifyError("보낼 수 있는 받는 주소가 없습니다.")
-    return _report(outcome, data)
+    return _report(outcome, data, settings.method)
 
 
-def _report(outcome: Outcome, data: Path) -> int:
+def _report(outcome: Outcome, data: Path, method: str) -> int:
     for warning in outcome.warnings:
         say(f"주의: {warning}", error=True)
-    if outcome.sent:
+    if outcome.sent and method == SMTP:
+        say(f"메일을 보냄: {', '.join(outcome.sent)}")
+    elif outcome.sent:
         say(f"메일을 저장함: {', '.join(outcome.sent)} ({data / OUTBOX})")
     for address, problem in outcome.failed.items():
         say(f"오류: {address}에 보내지 못함: {problem}", error=True)

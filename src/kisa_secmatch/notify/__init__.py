@@ -20,9 +20,10 @@ from kisa_secmatch.notify.changes import (
     remember,
     save_state,
 )
-from kisa_secmatch.notify.config import NotifyError, Settings, load
+from kisa_secmatch.notify.config import SMTP, NotifyError, Settings, load, read_password
 from kisa_secmatch.notify.message import body, envelope, failure_body, subject
-from kisa_secmatch.notify.outbox import Sender
+from kisa_secmatch.notify.outbox import FileSender, Sender
+from kisa_secmatch.notify.smtp import SmtpSender
 
 _KST = timezone(timedelta(hours=9), "KST")
 
@@ -48,7 +49,16 @@ def ready(folder: Path) -> Settings:
         raise NotifyError(
             "알림을 받을 주소가 없습니다. kisa-secmatch notify add 주소 로 등록하세요."
         )
+    if settings.method == SMTP:
+        read_password(folder)
     return settings
+
+
+def make_sender(folder: Path, settings: Settings, now: datetime) -> Sender:
+    """설정에 따라 메일 서버로 보내거나 outbox에 저장한다."""
+    if settings.method == SMTP and settings.server:
+        return SmtpSender(settings.server, read_password(folder))
+    return FileSender(folder, now)
 
 
 def deliver(

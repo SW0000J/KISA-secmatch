@@ -11,7 +11,7 @@ KISA 보안공지에 나온 취약점이 내 컴퓨터에 설치된 소프트웨
 - Ubuntu, Debian, Rocky 서버에서 수집한 패키지 목록도 같은 방식으로 점검합니다.
 - 여러 대의 수집 결과를 한 번에 점검해 한 화면에 모읍니다.
 - 결과를 HTML 파일로 만듭니다.
-- 정기 점검에서 새로 생긴 취약점을 등록한 주소로 알립니다. 메일 서버로 보내는 부분은 개발 중이며, 지금은 보낼 메일을 `.eml` 파일로 저장합니다.
+- 정기 점검에서 새로 생긴 취약점을 등록한 주소로 메일로 알립니다.
 
 > **최근 90일의 KISA 공지와 KNVD에 없는 취약점은 점검하지 않습니다.** 결과가 없어도 안전하다는 뜻이 아닙니다. 자동 보안 업데이트를 함께 켜 두세요.
 
@@ -92,16 +92,27 @@ uv run kisa-secmatch --inventory servers
 
 ### 알림
 
-정기 점검에서 새로 생긴 취약점을 등록한 주소로 알립니다. **지금은 메일 서버로 보내지 않고 `data/outbox`에 `.eml` 파일로 저장합니다.** `.eml`은 메일 프로그램으로 열 수 있습니다. 메일 서버로 보내는 부분은 보낼 서버를 정한 뒤 붙입니다.
+정기 점검에서 새로 생긴 취약점을 등록한 주소로 메일로 알립니다.
 
 ```shell
-uv run kisa-secmatch notify setup --from alert@example.com   # 처음 한 번
+# 처음 한 번: 보내는 주소와 메일 서버 (포트 25나 587에 STARTTLS, 465에 SSL)
+uv run kisa-secmatch notify setup --from alert@example.com --smtp mail.example.com --port 25 --security starttls --user 아이디
+uv run kisa-secmatch notify probe            # 비밀번호 없이 서버의 암호화와 로그인 방식 확인
+uv run kisa-secmatch notify probe --login    # 비밀번호로 로그인까지 확인 (메일은 보내지 않음)
+
 uv run kisa-secmatch notify add kim@example.com               # 등록 확인 메일을 보냄
 uv run kisa-secmatch notify list
 uv run kisa-secmatch notify remove kim@example.com
 uv run kisa-secmatch notify test                              # 등록한 모든 주소로 시험 메일
 uv run kisa-secmatch --inventory servers --notify --no-open   # 정기 실행
 ```
+
+**비밀번호는 설정 파일에 넣지 않습니다.** 둘 중 하나로 직접 넣으세요.
+
+- **권장:** `--data` 폴더의 `smtp.secret` 파일 첫 줄. 메모장 등으로 만드세요. Linux에서는 `chmod 600`으로 본인만 읽게 해야 하며, 다른 사용자가 읽을 수 있으면 거부합니다. Windows에서는 `--data` 폴더를 본인 사용자 폴더 안에 두세요.
+- 환경 변수 `KISA_SECMATCH_SMTP_PASSWORD`. 있으면 파일보다 먼저 씁니다. 명령에 비밀번호를 직접 쓰면 셸의 명령 기록에 남으므로 주의하세요.
+
+메일 서버와는 암호화 연결만 씁니다. 서버가 STARTTLS를 지원하지 않거나 인증서가 맞지 않으면 로그인하지 않고 보내지 않습니다. `--smtp`를 주지 않으면 메일 서버로 보내지 않고 `data/outbox`에 `.eml` 파일로 저장합니다(메일 프로그램으로 열 수 있음).
 
 - 받는 주소는 허용한 도메인만 등록할 수 있습니다. 기본값은 보내는 주소의 도메인이고, `setup --allow 도메인`으로 더할 수 있습니다. 주소를 잘못 써서 회사 밖으로 취약점 정보가 나가지 않게 막습니다.
 - 받는 사람마다 **마지막으로 메일을 보낸 때의 결과**와 비교합니다. `--notify` 없이 직접 점검한 것은 기준을 바꾸지 않습니다.
@@ -118,7 +129,7 @@ uv run kisa-secmatch --inventory servers --notify --no-open   # 정기 실행
 - 정기 실행 명령은 `notify setup`이 절대 경로를 넣어 보여 줍니다(Windows는 PowerShell의 `Register-ScheduledTask`, Linux는 cron). 작업 스케줄러와 cron은 현재 폴더가 달라 상대 경로를 쓰면 설정을 찾지 못합니다.
 - 같은 `--data` 폴더로 점검 두 개를 함께 돌리지 못하게 막습니다. 다른 점검이 6시간 넘게 끝나지 않으면 실패로 알립니다. 폴더가 네트워크 드라이브에 있어 잠글 수 없으면 경고만 하고 계속합니다.
 
-설정(`notify.toml`), 알림 기록(`notify-state.json`), 보낸 메일(`outbox/*.eml`)은 모두 `--data` 폴더에 있습니다. 설정에는 비밀번호를 적는 칸이 없습니다. 저장소에 올라가지 않게 세 가지로 막습니다.
+설정(`notify.toml`), 비밀번호(`smtp.secret`), 알림 기록(`notify-state.json`), 저장한 메일(`outbox/*.eml`)은 모두 `--data` 폴더에 있습니다. 설정에는 비밀번호를 적는 칸이 없습니다. 저장소에 올라가지 않게 세 가지로 막습니다.
 
 1. `.gitignore`가 제외합니다.
 2. pre-commit 검사가 커밋할 때 이름(대소문자 무시)과 파일 안의 표식으로 막고, push할 때는 올릴 커밋을 하나씩 다시 봅니다. 한 커밋에 넣었다가 다음 커밋에서 지워도 공개 이력에는 남기 때문입니다. 직접 clone했다면 `uv run pre-commit install`로 설치하세요.

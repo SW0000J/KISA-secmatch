@@ -12,8 +12,9 @@ import sys
 
 # .pre-commit-config.yaml의 no-notify-secrets와 같은 이름
 NAME = re.compile(
-    r"(?i)(^|/)(notify[^/]*\.toml|notify-state[^/]*\.json|smtp[^/]*\.(toml|json)"
-    r"|[^/]*\.secret|[^/]*\.eml|[^/]*\.tmp|\.kisa-secmatch\.lock)$"
+    r"(?i)(^|/)(notify[^/]*\.toml|notify-state[^/]*\.json"
+    r"|smtp[^/]*\.(toml|json|txt|properties|ya?ml|ini|cfg)|[^/]*\.secret(\.[^/]*)?"
+    r"|[^/]*\.eml|[^/]*\.tmp|\.kisa-secmatch\.lock)$"
 )
 # 이 도구가 만든 알림 파일의 표식. 이 파일에 그대로 적으면 이 파일이 걸린다.
 MARKER = ("kisa-secmatch" + "-private").encode()
