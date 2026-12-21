@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 
 # .pre-commit-config.yaml의 no-notify-secrets와 같은 이름
 NAME = re.compile(
@@ -20,6 +21,13 @@ NAME = re.compile(
 MARKER = ("kisa-secmatch" + "-private").encode()
 # 표식을 검사 규칙으로 적어 둔 파일
 ALLOWED = {".pre-commit-config.yaml"}
+# 올려도 되는 예시 파일. 이름 규칙에 걸리지만 예시 값만 들어 있으면 허용한다.
+EXAMPLE_SETTINGS = "shared/examples/notify.example.toml"
+EXAMPLE_LOGIN = "shared/examples/smtp.secret.example"
+EXAMPLES = {EXAMPLE_SETTINGS, EXAMPLE_LOGIN}
+PLACEHOLDER = "CHANGE-ME"
+_EXAMPLE_DOMAIN = re.compile(r"(?i)(^|[.@])example\.com$")
+_SECRET_KEYS = {"password", "pass", "passwd", "pwd", "secret", "token"}
 _ZERO = set("0")
 
 
@@ -52,15 +60,70 @@ def problems(commit: str) -> list[str]:
     )
     found = []
     for name in filter(None, names.decode("utf-8", "replace").split("\0")):
-        if NAME.search(name):
+        if name in EXAMPLES:
+            problem = example_problem(name, _git("show", f"{commit}:{name}"))
+            if problem:
+                found.append(f"{commit[:9]} {name}: {problem}")
+        elif NAME.search(name):
             found.append(f"{commit[:9]} {name}: 이름")
         elif name not in ALLOWED and MARKER in _git("show", f"{commit}:{name}"):
             found.append(f"{commit[:9]} {name}: 내용에 알림 파일 표식")
     return found
 
 
+def example_problem(name: str, body: bytes) -> str:
+    """예시 파일에 예시 값이 아닌 것이 들어 있으면 이유를 돌려준다."""
+    if MARKER in body:
+        return "도구가 만든 실제 설정을 예시로 올리려 함"
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return "UTF-8이 아님"
+    if name == EXAMPLE_LOGIN:
+        first, *rest = text.splitlines() or [""]
+        if first != PLACEHOLDER or any(
+            line.strip() and not line.startswith("#") for line in rest
+        ):
+            return f"비밀번호 예시의 첫 줄은 {PLACEHOLDER}, 나머지는 # 설명이어야 함"
+        return ""
+    try:
+        document = tomllib.loads(text)
+        sender, recipients = document["sender"], document["recipients"]
+    except (tomllib.TOMLDecodeError, KeyError, TypeError):
+        return "설정 예시를 읽지 못함"
+    if _SECRET_KEYS & {str(key).lower() for key in sender}:
+        return "설정 예시에 비밀번호 칸이 있음"
+    values = [
+        str(sender.get("host", "")),
+        str(sender.get("from", "")),
+        str(sender.get("user", "")),
+        *map(str, recipients.get("addresses", [])),
+        *map(str, recipients.get("allowed_domains", [])),
+    ]
+    real = [value for value in values if value and not _EXAMPLE_DOMAIN.search(value)]
+    if real or "cafile" in sender:
+        return "설정 예시에 example.com이 아닌 값이 있음"
+    return ""
+
+
+def check_examples(paths: list[str]) -> int:
+    """커밋할 때 예시 파일의 내용을 검사한다."""
+    found = []
+    for path in paths:
+        name = path.replace("\\", "/")
+        with open(path, "rb") as file:
+            problem = example_problem(name, file.read())
+        if problem:
+            found.append(f"{name}: {problem}")
+    for item in found:
+        print(f"예시 파일에 실제 값이 들어 있을 수 있음: {item}", file=sys.stderr)
+    return 1 if found else 0
+
+
 def main() -> int:
     """문제가 있으면 1을 돌려준다."""
+    if sys.argv[1:2] == ["--examples"]:
+        return check_examples(sys.argv[2:])
     target = os.environ.get("PRE_COMMIT_TO_REF", "")
     if not target:
         return 0

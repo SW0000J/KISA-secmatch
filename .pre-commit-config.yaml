@@ -24,6 +24,14 @@ repos:
         entry: 알림 설정, 메일 서버 정보, 보낸 메일은 저장소에 올리지 않습니다
         # scripts/check_private.py의 NAME과 같게 유지한다.
         files: (?i)(^|/)(notify[^/]*\.toml|notify-state[^/]*\.json|smtp[^/]*\.(toml|json|txt|properties|ya?ml|ini|cfg)|[^/]*\.secret(\.[^/]*)?|[^/]*\.eml|[^/]*\.tmp|\.kisa-secmatch\.lock)$
+        # 예시 파일은 아래 no-notify-examples가 내용을 검사한다.
+        exclude: ^shared/examples/(notify\.example\.toml|smtp\.secret\.example)$
+        stages: [pre-commit]
+      - id: no-notify-examples
+        name: 알림 예시 파일에는 예시 값만
+        language: python
+        entry: python scripts/check_private.py --examples
+        files: ^shared/examples/(notify\.example\.toml|smtp\.secret\.example)$
         stages: [pre-commit]
       # 이름을 바꿔도 이 도구가 만든 알림 파일에는 표식이 있다.
       - id: no-notify-marker

@@ -22,6 +22,8 @@ METHODS = (FILE, SMTP)
 SECURITIES = {"ssl": 465, "starttls": 587}
 _MAX_PORT = 65535
 _MAX_PASSWORD = 1024
+# shared/examples/smtp.secret.example의 첫 줄
+_PLACEHOLDER = "CHANGE-ME"
 # 설정 파일에 넣으면 안 되는 이름
 _SECRET_KEYS = {"password", "pass", "passwd", "pwd", "secret", "token"}
 # 이 도구가 만든 알림 파일의 표식. pre-commit이 이 글자가 든 파일을 막는다. 소스에
@@ -135,6 +137,11 @@ def read_password(folder: Path) -> str:
         raise NotifyError(
             f"SMTP 비밀번호가 없습니다. 환경 변수 {LOGIN_ENV}나 {path} 파일에 "
             f"직접 넣으세요.{hint}"
+        )
+    if found == _PLACEHOLDER:
+        raise NotifyError(
+            f"SMTP 비밀번호가 예시 값({_PLACEHOLDER}) 그대로입니다. {path}의 첫 줄을 "
+            "실제 비밀번호로 바꾸세요."
         )
     # 오류 문구에 비밀번호 글자가 나오지 않게 값은 적지 않는다.
     if len(found) > _MAX_PASSWORD or not _plain(found):

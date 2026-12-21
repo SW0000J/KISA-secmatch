@@ -76,6 +76,8 @@ def test_notify_files_are_ignored(path: str) -> None:
         "src/kisa_secmatch/lock.py",
         "scripts/check_private.py",
         "tests/unit/test_notify.py",
+        "shared/examples/notify.example.toml",
+        "shared/examples/smtp.secret.example",
     ],
 )
 def test_source_files_are_not_ignored(path: str) -> None:
@@ -1160,3 +1162,29 @@ def test_push_check_finds_file_removed_later(
     assert check_private.main() == 1
     monkeypatch.setenv("PRE_COMMIT_FROM_REF", end)
     assert check_private.main() == 0
+
+
+def test_push_check_allows_only_clean_examples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git이 없음")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import check_private  # noqa: PLC0415
+
+    git(tmp_path, "init", "-q")
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "shared" / "examples"
+    folder.mkdir(parents=True)
+    for name in ("notify.example.toml", "smtp.secret.example"):
+        shutil.copy(ROOT / "shared" / "examples" / name, folder / name)
+    git(tmp_path, "add", "-f", "shared")
+    git(tmp_path, "commit", "-q", "-m", "a")
+    clean = git(tmp_path, "rev-parse", "HEAD")
+    assert check_private.problems(clean) == []
+    (folder / "smtp.secret.example").write_text("Real-pass-1\n", encoding="utf-8")
+    git(tmp_path, "add", "-f", "shared")
+    git(tmp_path, "commit", "-q", "-m", "b")
+    leaked = git(tmp_path, "rev-parse", "HEAD")
+    (problem,) = check_private.problems(leaked)
+    assert "smtp.secret.example" in problem and "CHANGE-ME" in problem

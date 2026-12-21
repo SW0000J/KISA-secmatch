@@ -1,10 +1,12 @@
 """메일 서버(SMTP)로 보내는 부분의 시험. 실제 메일 서버에는 연결하지 않는다."""
 
 import os
+import shutil
 import smtplib
 import socketserver
 import ssl
 import stat
+import sys
 import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -27,6 +29,8 @@ from kisa_secmatch.notify.smtp import SmtpSender, connect, probe
 from kisa_secmatch.scan import Result
 
 NOW = datetime(2026, 12, 21, tzinfo=UTC)
+# 재시도 전에 기다린 시간. 시험에서는 실제로 기다리지 않는다.
+WAITS: list[float] = []
 SECRET = "pw-1234"  # noqa: S105 - 시험용 값
 SERVER = Server("mail.example.com", 587, "starttls", "alert@example.com")
 WINDOWS = Path(__file__).resolve().parents[2] / "shared/examples/windows.tsv"
@@ -43,11 +47,14 @@ class Fake:
     quietly_refused: set[str] = set()
     disconnect_at: int | None = None
     connect_error: Exception | None = None
+    # 연결 실패를 몇 번 낼지. -1이면 계속 낸다.
+    connect_failures = -1
     quit_error: Exception | None = None
     sender_reply: tuple[int, bytes] = (250, b"ok")
 
     def __init__(self, host: str, port: int, **options: Any) -> None:
-        if Fake.connect_error:
+        if Fake.connect_error and Fake.connect_failures != 0:
+            Fake.connect_failures -= 1
             raise Fake.connect_error
         Fake.calls.append(("connect", type(self).__name__, host, port, options))
         self.esmtp_features = {"auth": "PLAIN LOGIN LOGIN"}
@@ -104,12 +111,14 @@ class FakeSsl(Fake):
 @pytest.fixture(autouse=True)
 def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     Fake.calls = []
+    WAITS.clear()
     Fake.offers_tls = True
     Fake.login_error = None
     Fake.refused = {}
     Fake.quietly_refused = set()
     Fake.disconnect_at = None
     Fake.connect_error = None
+    Fake.connect_failures = -1
     Fake.quit_error = None
     Fake.sender_reply = (250, b"ok")
     monkeypatch.setattr(module.smtplib, "SMTP", Fake)
@@ -128,7 +137,9 @@ def names() -> list[str]:
 
 
 def test_mail_is_sent_after_encrypting_and_login() -> None:
-    failed = SmtpSender(SERVER, SECRET).send(messages("a@example.com", "b@example.com"))
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
+        messages("a@example.com", "b@example.com")
+    )
     assert failed == {}
     assert names() == [
         "connect",
@@ -147,7 +158,10 @@ def test_mail_is_sent_after_encrypting_and_login() -> None:
 
 def test_ssl_server_is_encrypted_from_the_start() -> None:
     server = Server("mail.example.com", 465, "ssl", "alert@example.com")
-    assert SmtpSender(server, SECRET).send(messages("a@example.com")) == {}
+    assert (
+        SmtpSender(server, SECRET, sleep=WAITS.append).send(messages("a@example.com"))
+        == {}
+    )
     kind, name, _, port, options = Fake.calls[0]
     assert (name, port) == ("FakeSsl", 465)
     assert options["context"].verify_mode is ssl.CERT_REQUIRED
@@ -156,7 +170,9 @@ def test_ssl_server_is_encrypted_from_the_start() -> None:
 
 def test_server_without_encryption_gets_no_password() -> None:
     Fake.offers_tls = False
-    failed = SmtpSender(SERVER, SECRET).send(messages("a@example.com"))
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
+        messages("a@example.com")
+    )
     assert "STARTTLS" in failed["a@example.com"]
     assert "login" not in names() and "close" in names()
 
@@ -165,7 +181,9 @@ def test_login_failure_fails_every_mail_without_password() -> None:
     Fake.login_error = smtplib.SMTPAuthenticationError(
         535, b"5.7.8 bad credentials\r\nX-Evil: 1"
     )
-    failed = SmtpSender(SERVER, SECRET).send(messages("a@example.com", "b@example.com"))
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
+        messages("a@example.com", "b@example.com")
+    )
     assert set(failed) == {"a@example.com", "b@example.com"}
     assert "535 5.7.8 bad credentials X-Evil: 1" in failed["a@example.com"]
     assert SECRET not in str(failed)
@@ -180,7 +198,9 @@ def test_refused_address_does_not_stop_others() -> None:
             {"a@example.com": (550, b"no such user\r\nX-Evil: 1")}
         )
     }
-    failed = SmtpSender(SERVER, SECRET).send(messages("a@example.com", "b@example.com"))
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
+        messages("a@example.com", "b@example.com")
+    )
     assert list(failed) == ["a@example.com"]
     assert "\r" not in failed["a@example.com"] and "\n" not in failed["a@example.com"]
     assert ("send", "b@example.com") in Fake.calls
@@ -188,26 +208,127 @@ def test_refused_address_does_not_stop_others() -> None:
 
 def test_quietly_refused_address_is_failed() -> None:
     Fake.quietly_refused = {"a@example.com"}
-    failed = SmtpSender(SERVER, SECRET).send(messages("a@example.com", "b@example.com"))
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
+        messages("a@example.com", "b@example.com")
+    )
     assert list(failed) == ["a@example.com"] and "550" in failed["a@example.com"]
 
 
 def test_lost_connection_fails_the_rest() -> None:
-    Fake.disconnect_at = 1
-    failed = SmtpSender(SERVER, SECRET).send(
+    Fake.disconnect_at = 0
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
         messages("a@example.com", "b@example.com", "c@example.com")
     )
-    assert list(failed) == ["b@example.com", "c@example.com"]
+    assert list(failed) == ["a@example.com", "b@example.com", "c@example.com"]
+    assert all("연결이 끊김" in reason for reason in failed.values())
 
 
 def test_unreachable_server_fails_every_mail() -> None:
     Fake.connect_error = OSError("연결 거부")
-    failed = SmtpSender(SERVER, SECRET).send(messages("a@example.com"))
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
+        messages("a@example.com")
+    )
     assert "연결하지 못함" in failed["a@example.com"]
+    assert failed["a@example.com"].endswith("(3번 시도)")
+    assert WAITS == list(module.RETRY_DELAYS)
+
+
+# 재시도
+
+
+def test_short_outage_is_retried() -> None:
+    Fake.connect_error = OSError("연결 거부")
+    Fake.connect_failures = 1
+    assert (
+        SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(messages("a@example.com"))
+        == {}
+    )
+    assert WAITS == [module.RETRY_DELAYS[0]]
+    assert ("send", "a@example.com") in Fake.calls
+
+
+def test_wrong_password_is_not_retried() -> None:
+    Fake.login_error = smtplib.SMTPAuthenticationError(535, b"bad credentials")
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
+        messages("a@example.com")
+    )
+    assert not WAITS and "번 시도" not in failed["a@example.com"]
+    assert names().count("connect") == 1
+
+
+def test_busy_server_login_is_retried() -> None:
+    Fake.login_error = smtplib.SMTPAuthenticationError(454, b"try again later")
+    SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(messages("a@example.com"))
+    assert names().count("connect") == len(module.RETRY_DELAYS) + 1
+
+
+def test_disconnect_while_logging_in_is_retried() -> None:
+    Fake.login_error = smtplib.SMTPServerDisconnected("끊김")
+    SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(messages("a@example.com"))
+    assert names().count("connect") == len(module.RETRY_DELAYS) + 1
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (smtplib.SMTPResponseException(399, b"x"), False),
+        (smtplib.SMTPResponseException(400, b"x"), True),
+        (smtplib.SMTPResponseException(499, b"x"), True),
+        (smtplib.SMTPResponseException(500, b"x"), False),
+        (smtplib.SMTPServerDisconnected("x"), True),
+        (smtplib.SMTPRecipientsRefused({"a": (450, b"x"), "b": (550, b"x")}), False),
+        (smtplib.SMTPRecipientsRefused({"a": (450, b"x"), "b": (451, b"x")}), True),
+        (smtplib.SMTPRecipientsRefused({}), False),
+        (smtplib.SMTPNotSupportedError("x"), False),
+        (TimeoutError("x"), True),
+        (ssl.SSLCertVerificationError("x"), False),
+    ],
+)
+def test_temporary_failures(error: BaseException, expected: bool) -> None:
+    assert module._is_temporary(error) is expected
+
+
+def test_bad_certificate_is_not_retried() -> None:
+    Fake.connect_error = ssl.SSLCertVerificationError("certificate verify failed")
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
+        messages("a@example.com")
+    )
+    assert not WAITS and "연결하지 못함" in failed["a@example.com"]
+
+
+def test_only_temporarily_refused_address_is_retried() -> None:
+    Fake.refused = {
+        "a@example.com": smtplib.SMTPRecipientsRefused(
+            {"a@example.com": (550, b"no user")}
+        ),
+        "b@example.com": smtplib.SMTPRecipientsRefused(
+            {"b@example.com": (451, b"later")}
+        ),
+    }
+    Fake.quietly_refused = {"c@example.com"}
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
+        messages("a@example.com", "b@example.com", "c@example.com", "d@example.com")
+    )
+    assert set(failed) == {"a@example.com", "b@example.com", "c@example.com"}
+    assert failed["b@example.com"].endswith("(3번 시도)")
+    assert "번 시도" not in failed["a@example.com"] + failed["c@example.com"]
+    # 처음 보낸 d는 다시 보내지 않는다.
+    assert Fake.calls.count(("send", "d@example.com")) == 1
+
+
+def test_mail_after_lost_connection_is_sent_on_retry() -> None:
+    Fake.disconnect_at = 1
+    failed = SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(
+        messages("a@example.com", "b@example.com")
+    )
+    # 다시 연결하면 새 연결에서 처음부터 센다.
+    assert failed == {}
+    assert Fake.calls.count(("send", "a@example.com")) == 1
+    assert Fake.calls.count(("send", "b@example.com")) == 1
 
 
 def test_nothing_to_send_does_not_connect() -> None:
-    assert SmtpSender(SERVER, SECRET).send([]) == {}
+    assert SmtpSender(SERVER, SECRET, sleep=WAITS.append).send([]) == {}
     assert not Fake.calls
 
 
@@ -376,13 +497,18 @@ def test_smtp_commands(
 
 def test_odd_quit_reply_keeps_result() -> None:
     Fake.quit_error = smtplib.SMTPResponseException(250, b"odd")
-    assert SmtpSender(SERVER, SECRET).send(messages("a@example.com")) == {}
+    assert (
+        SmtpSender(SERVER, SECRET, sleep=WAITS.append).send(messages("a@example.com"))
+        == {}
+    )
     assert "close" in names()
 
 
 def test_password_characters_never_reach_messages() -> None:
     # smtplib은 ASCII가 아닌 비밀번호에서 글자와 위치가 든 오류를 낸다.
-    failed = SmtpSender(SERVER, "abc\u00e99xyz").send(messages("a@example.com"))
+    failed = SmtpSender(SERVER, "abc\u00e99xyz", sleep=WAITS.append).send(
+        messages("a@example.com")
+    )
     assert "보낼 수 없는 글자" in failed["a@example.com"]
     assert (
         "\u00e9" not in failed["a@example.com"] and "xe9" not in failed["a@example.com"]
@@ -464,7 +590,7 @@ def test_company_certificate_file_is_used(
         return original()
 
     monkeypatch.setattr(module.ssl, "create_default_context", create)
-    SmtpSender(server, SECRET).send(messages("a@example.com"))
+    SmtpSender(server, SECRET, sleep=WAITS.append).send(messages("a@example.com"))
     assert seen == [str(certificate)]
     config.setup(tmp_path, "alert@example.com", [], server)
     assert config.load(tmp_path).server == server
@@ -500,6 +626,76 @@ def test_saved_mail_is_not_called_sent(
     assert "저장함 (보내지 않음)" in out and "알림을 보냄" not in out
 
 
+# 예시 파일
+
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "shared/examples"
+
+
+def test_example_settings_work_when_copied(tmp_path: Path) -> None:
+    shutil.copy(EXAMPLES / "notify.example.toml", tmp_path / config.CONFIG)
+    settings = config.load(tmp_path)
+    assert settings.method == "smtp" and settings.server is not None
+    assert settings.server.host == "mail.example.com" and settings.server.port == 25
+    assert settings.recipients == ("you@example.com",)
+
+
+def test_example_password_is_refused_until_changed(tmp_path: Path) -> None:
+    shutil.copy(EXAMPLES / "smtp.secret.example", tmp_path / config.LOGIN_FILE)
+    if os.name == "posix":
+        (tmp_path / config.LOGIN_FILE).chmod(0o600)
+    with pytest.raises(NotifyError, match="예시 값"):
+        config.read_password(tmp_path)
+
+
+def load_checker() -> Any:
+    sys.path.insert(0, str(EXAMPLES.parents[1] / "scripts"))
+    import check_private  # noqa: PLC0415
+
+    return check_private
+
+
+def test_examples_hold_only_example_values() -> None:
+    checker = load_checker()
+    for name in checker.EXAMPLES:
+        body = (EXAMPLES.parents[1] / name).read_bytes()
+        assert checker.example_problem(name, body) == "", name
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ('host = "mail.example.com"', 'host = "mail.company.co.kr"'),
+        ('user = "alert@example.com"', 'user = "kim@company.co.kr"'),
+        ('addresses = ["you@example.com"]', 'addresses = ["you@evil-example.com"]'),
+        ("[recipients]", 'password = "x"\n[recipients]'),
+        ('# cafile = "C', 'cafile = "C'),
+    ],
+)
+def test_real_values_in_settings_example_are_caught(before: str, after: str) -> None:
+    checker = load_checker()
+    text = (EXAMPLES / "notify.example.toml").read_text(encoding="utf-8")
+    assert before in text
+    changed = text.replace(before, after, 1).encode()
+    assert checker.example_problem(checker.EXAMPLE_SETTINGS, changed)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"Real-pass-1\n# x\n", b"CHANGE-ME\nsecond-line\n", b"", b"\xff\n"],
+)
+def test_real_value_in_password_example_is_caught(body: bytes) -> None:
+    checker = load_checker()
+    assert checker.example_problem(checker.EXAMPLE_LOGIN, body)
+
+
+def test_generated_settings_cannot_be_an_example(tmp_path: Path) -> None:
+    checker = load_checker()
+    config.setup(tmp_path, "alert@example.com", [], SERVER)
+    body = (tmp_path / config.CONFIG).read_bytes()
+    assert "실제 설정" in checker.example_problem(checker.EXAMPLE_SETTINGS, body)
+
+
 # 실제 통신으로 확인: 암호화를 지원하지 않는 서버에는 비밀번호를 보내지 않는다.
 
 
@@ -530,7 +726,9 @@ def test_real_plain_server_gets_no_password(monkeypatch: pytest.MonkeyPatch) -> 
         thread.start()
         port = server.server_address[1]
         target = Server("127.0.0.1", port, "starttls", "alert@example.com")
-        failed = SmtpSender(target, SECRET).send(messages("a@example.com"))
+        failed = SmtpSender(target, SECRET, sleep=WAITS.append).send(
+            messages("a@example.com")
+        )
         with pytest.raises(NotifyError, match="STARTTLS"):
             connect(target)
         server.shutdown()
