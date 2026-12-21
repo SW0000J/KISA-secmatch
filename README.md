@@ -77,8 +77,10 @@ KISA 공지에 나온 취약점의 기록이 배포판 자료에 아예 없으�
 
 Windows에서 비교하는 제품은 다음과 같습니다.
 
-- **Microsoft:** Windows 11과 Windows Server, Microsoft 365 앱(Office), Edge, Visual Studio Code, .NET Framework, WSL, OneDrive
+- **Microsoft:** Windows 10, Windows 11, Windows Server, Microsoft 365 앱(Office), Edge, Visual Studio Code, .NET Framework, WSL, OneDrive
 - **그 밖의 제품:** Node.js, Java SE, 한컴오피스 2022, Python, Go, Git, Google Chrome
+
+지원이 끝난 Windows는 새 취약점이 자료에 나오지 않아 "영향 없음"만 남습니다. 최근 Microsoft 자료에 이 Windows의 수정이 다른 Windows의 10%도 되지 않으면 "지원이 끝났을 수 있음"으로 알립니다. Windows 10은 연장 지원(ESU)을 받는 컴퓨터만 안내한 업데이트를 설치할 수 있습니다.
 
 Office는 Windows 11과 10의 Microsoft 365 앱만 비교합니다. Office LTSC, 2024, 2021 같은 영구 라이선스 제품은 "확인 필요"로 표시합니다.
 

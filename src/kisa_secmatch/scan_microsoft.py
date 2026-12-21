@@ -17,6 +17,8 @@ from kisa_secmatch.judge.apps import best_fix, combine
 from kisa_secmatch.judge.microsoft import MicrosoftApp, make_judge
 from kisa_secmatch.judge.windows import (
     MicrosoftResult,
+    Support,
+    count_fixes,
     judge_windows,
     msrc_product_name,
     newest_regular_build,
@@ -96,6 +98,7 @@ class MicrosoftScan:
             if recent:
                 found = judge_windows(system, updates, document)
                 windows.add(found, newest_regular_build(system, document))
+                windows.support = windows.support or count_fixes(system, document)
             for judge in judges:
                 judge.add(document)
             located.update(item["CVE"] for item in document["Vulnerability"])
@@ -215,6 +218,14 @@ class MicrosoftScan:
                 "Microsoft 월간 자료 일부에 이 Windows가 없어 나머지만 비교했습니다."
             )
         found = [self._finding(app, item, MSRC) for item in progress.results.values()]
+        support = progress.support
+        if support and support.ended:
+            # 지원이 끝나면 새 취약점이 자료에 나오지 않아 "영향 없음"만 남는다.
+            reason = (
+                f"최근 Microsoft 자료에 이 Windows의 수정이 {support.own}건뿐임"
+                f"(다른 Windows는 최대 {support.most}건). 지원이 끝났을 수 있음"
+            )
+            found.append(_check(name, info.build, reason))
         return found or [_check(name, info.build, "비교할 취약점 자료를 찾지 못함")]
 
     def _finding(
@@ -244,6 +255,8 @@ class _WindowsProgress:
         self.results: dict[str, MicrosoftResult] = {}
         self.failed = self.found = self.absent = False
         self._installed = parse(build)
+        # 이 Windows가 나온 가장 최근 문서의 수정 건수
+        self.support: Support | None = None
         # 가장 새로운 문서에 나온 일반 누적 업데이트의 가장 높은 빌드
         self._newer: Version | None = None
 

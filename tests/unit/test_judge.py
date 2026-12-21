@@ -440,7 +440,21 @@ def test_windows_not_in_document_is_none() -> None:
             windows("20348.1", "Server Core", "Windows Server 2022 Datacenter"),
             "Windows Server 2022 (Server Core installation)",
         ),
-        (windows("19045.1"), None),
+        # Windows 10은 연장 지원 고객을 위해 자료에 남아 있다.
+        (
+            WindowsInfo("22H2", "19045.1", "Client", "AMD64", "Windows 10 Pro"),
+            "Windows 10 Version 22H2 for x64-based Systems",
+        ),
+        (
+            WindowsInfo("22H2", "19045.1", "Client", "x86", "Windows 10 Pro"),
+            "Windows 10 Version 22H2 for 32-bit Systems",
+        ),
+        (
+            WindowsInfo("1809", "17763.1", "Client", "ARM64", "Windows 10 IoT"),
+            "Windows 10 Version 1809 for ARM64-based Systems",
+        ),
+        (WindowsInfo("", "17763.1", "Client", "AMD64", "Windows 10 LTSC"), None),
+        (WindowsInfo("22H2", "19045.1", "Client", "IA64", "Windows 10 Pro"), None),
     ],
 )
 def test_msrc_product_name(info: WindowsInfo, expected: str | None) -> None:

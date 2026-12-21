@@ -526,6 +526,70 @@ def test_name_in_microsoft_notice_is_microsoft_product(
     assert verdicts(run(site, store, python), "Python") == expected
 
 
+def windows_month(own: int, others: int) -> dict[str, Any]:
+    """이 Windows의 수정 ``own``건과 다른 Windows의 수정 ``others``건으로 문서를 만든다."""
+    document = msrc(*((f"CVE-2026-{n:04}", "26100.10251") for n in range(own)))
+    document["ProductTree"]["FullProductName"].append(
+        {"ProductID": "3", "Value": "Windows Server 2025"}
+    )
+    fix = {"SubType": "Security Update", "FixedBuild": "10.0.1", "ProductID": ["3"]}
+    for number in range(others):
+        document["Vulnerability"].append(
+            {
+                "CVE": f"CVE-2026-5{number:03}",
+                "ProductStatuses": [{"ProductID": ["3"], "Type": 3}],
+                "Remediations": [fix],
+            }
+        )
+    return document
+
+
+@pytest.mark.parametrize(
+    ("own", "others", "ended"),
+    [(1, 20, True), (2, 20, False), (19, 20, False), (0, 0, False)],
+)
+def test_ended_windows_is_reported(
+    site: Site, store: Store, own: int, others: int, ended: bool
+) -> None:
+    # 지원이 끝나면 새 취약점이 자료에 나오지 않아 "영향 없음"만 남는다.
+    site.months["2026-Dec"] = windows_month(own, others)
+    result = run(site, store, NODE)
+    reasons = [f.reason for f in result.findings if f.product.startswith("Windows")]
+    assert any("지원이 끝났을 수 있음" in reason for reason in reasons) is ended
+
+
+def test_notes_without_build_are_not_counted(site: Site, store: Store) -> None:
+    # 안내 문서나 KB 번호만 있는 항목은 수정 건수에 넣지 않는다.
+    december = windows_month(1, 20)
+    for item in december["Vulnerability"][1:]:
+        item["Remediations"] = [{"SubType": "Release Notes", "ProductID": ["3"]}]
+    site.months["2026-Dec"] = december
+    assert not run(site, store, NODE).findings
+
+
+def test_older_month_does_not_decide_support(site: Site, store: Store) -> None:
+    site.months["2026-Dec"] = windows_month(19, 20)
+    site.months["2026-Nov"] = windows_month(1, 20)
+    assert not run(site, store, NODE).findings
+
+
+def test_windows_10_is_compared(site: Site, store: Store) -> None:
+    text = json.dumps(site.months).replace(
+        WINDOWS, "Windows 10 Version 22H2 for x64-based Systems"
+    )
+    site.months = json.loads(text.replace("10.0.26100.", "10.0.19045."))
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(site)) as fetcher:
+        info = WindowsInfo("22H2", "19045.10100", "Client", "AMD64", "Windows 10 Pro")
+        target = Inventory(
+            "PC", "2026-12-16T00:00:00Z", info, (NODE,), (), frozenset(), ()
+        )
+        result = Scanner(fetcher, lambda _: None).run(
+            target, today=date(2026, 12, 16), days=30
+        )
+    found = {f.verdict for f in result.findings if f.product.startswith("Windows")}
+    assert found == {Verdict.AFFECTED}
+
+
 def test_newer_windows_fix_replaces_older(site: Site, store: Store) -> None:
     site.months["2026-Nov"] = msrc(("CVE-2026-9001", "26100.9000"))
     result = run(site, store, NODE, build="26100.10000")

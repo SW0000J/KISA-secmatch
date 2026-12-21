@@ -1,5 +1,6 @@
 """Windows 누적 업데이트의 빌드 번호를 MSRC 자료와 비교한다."""
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -8,9 +9,18 @@ from kisa_secmatch.inventory import WindowsInfo
 from kisa_secmatch.models import Outcome, Status
 from kisa_secmatch.versions import Version, parse
 
-_ARCHITECTURES = {"AMD64": "x64", "ARM64": "ARM64"}
+# MSRC 제품 이름의 끝부분. Windows 11에는 32비트가 없다.
+_ARCHITECTURES = {
+    "AMD64": "x64-based Systems",
+    "ARM64": "ARM64-based Systems",
+    "x86": "32-bit Systems",
+}
 _FIRST_WINDOWS_11 = 22000
 _KNOWN_AFFECTED = 3
+# 같은 달 자료에서 다른 Windows에 견줘 수정이 이 비율보다 적으면 지원이 끝난 것이다.
+# 지원 중인 버전은 74% 이상, 지원이 끝난 23H2와 Server 2012 R2는 3% 이하였다.
+_SUPPORTED_SHARE = 0.1
+_WINDOWS_PRODUCT = re.compile(r"Windows (?:10|11|Server) .{1,80}", re.IGNORECASE)
 
 type Fix = Mapping[str, Any]
 
@@ -33,11 +43,11 @@ def msrc_product_name(info: WindowsInfo) -> str | None:
     클라이언트는 빌드 번호로 구분한다.
     """
     if info.installation_type == "Client":
-        build = int(info.build.split(".")[0])
+        old = int(info.build.split(".")[0]) < _FIRST_WINDOWS_11
         arch = _ARCHITECTURES.get(info.architecture)
-        if build < _FIRST_WINDOWS_11 or arch is None:
+        if arch is None or not info.display_version:
             return None
-        return f"Windows 11 Version {info.display_version} for {arch}-based Systems"
+        return f"Windows {10 if old else 11} Version {info.display_version} for {arch}"
     words = info.product_name.split()
     if words[:2] != ["Windows", "Server"] or len(words) < 3:
         return None
@@ -53,6 +63,47 @@ def windows_release(info: WindowsInfo) -> str | None:
         return f"Windows {10 if old else 11} version {info.display_version}"
     name = msrc_product_name(info)
     return name.removesuffix(" (Server Core installation)") if name else None
+
+
+@dataclass(frozen=True)
+class Support:
+    """같은 달 자료에서 이 Windows와 다른 Windows의 수정 건수."""
+
+    own: int
+    most: int
+
+    @property
+    def ended(self) -> bool:
+        """다른 Windows에 견줘 수정이 거의 없어 지원이 끝난 것으로 보이는지 확인한다."""
+        return self.own < self.most * _SUPPORTED_SHARE
+
+
+def count_fixes(info: WindowsInfo, document: Mapping[str, Any]) -> Support | None:
+    """이 Windows와 수정이 가장 많은 Windows의 수정 건수를 센다.
+
+    지원이 끝난 Windows도 연장 지원 고객을 위해 자료에 한동안 남는다. 지원 종료일을
+    따로 적어 두지 않고 수정 건수로 알아본다. 이 Windows가 없으면 ``None``이다.
+    """
+    name = msrc_product_name(info)
+    windows = {
+        item["ProductID"]: item["Value"].casefold()
+        for item in document["ProductTree"]["FullProductName"]
+        if _WINDOWS_PRODUCT.fullmatch(item["Value"])
+    }
+    if name is None or name.casefold() not in windows.values():
+        return None
+    counts = dict.fromkeys(windows.values(), 0)
+    for item in document["Vulnerability"]:
+        fixed = {
+            windows[product]
+            for fix in item.get("Remediations") or []
+            if fix.get("FixedBuild")
+            for product in fix["ProductID"]
+            if product in windows
+        }
+        for product in fixed:
+            counts[product] += 1
+    return Support(counts[name.casefold()], max(counts.values()))
 
 
 def judge_windows(
