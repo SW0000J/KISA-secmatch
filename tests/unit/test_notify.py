@@ -306,6 +306,16 @@ def test_first_run_sends_everything_then_only_changes(tmp_path: Path) -> None:
     assert "Node.js" not in text.split("■ 서버별 현재 상황")[0]
 
 
+def test_first_mail_names_exploited_items_without_fix(tmp_path: Path) -> None:
+    setup_folder(tmp_path, "a@example.com")
+    sender = Recorder()
+    waiting = finding("openssl", "CVE-2026-0004", packaging="deb", exploited=True)
+    run(tmp_path, checked("web", NODE, waiting), sender=sender)
+    (text,) = sender.bodies()
+    assert "■ 실제 악용이 확인됐지만 바로 업데이트할 수 없는 취약점" in text
+    assert "■ 새로 실제 악용" not in text
+
+
 def test_exploited_mark_on_known_item_is_sent(tmp_path: Path) -> None:
     setup_folder(tmp_path, "a@example.com")
     sender = Recorder()

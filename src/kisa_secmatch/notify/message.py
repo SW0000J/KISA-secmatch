@@ -141,7 +141,13 @@ def _new_exploited(changes: Changes, current: Current) -> list[str]:
             only[name] = rest
     if not only:
         return []
-    lines = ["", "■ 새로 실제 악용이 확인된 취약점"]
+    # 첫 메일에서는 모두 새것이라, 위 목록에 없는 것은 바로 업데이트할 수 없는 것이다.
+    title = (
+        "실제 악용이 확인됐지만 바로 업데이트할 수 없는 취약점 (수정 버전 없음, 확인 필요)"
+        if changes.first
+        else "새로 실제 악용이 확인된 취약점"
+    )
+    lines = ["", f"■ {title}"]
     for name, keys in only.items():
         lines += _host_lines(current.hosts[name], keys)
     return lines
