@@ -169,6 +169,7 @@ class Scanner:
         self._failures = 0
         self._coverage.errors.extend(inventory.warnings)
         self._coverage.errors.extend(sources.errors)
+        self._coverage.shared = list(sources.errors)
         self._kev = set(sources.kev)
         notices, domestic = list(sources.notices), list(sources.domestic)
         today, days, incomplete = sources.today, sources.days, sources.incomplete
