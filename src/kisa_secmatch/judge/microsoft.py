@@ -6,7 +6,7 @@
 
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from kisa_secmatch.feeds.office import OfficeRelease
@@ -229,6 +229,12 @@ class EdgeJudge(ProductJudge):
         return Outcome(Status.AFFECTED, f"{top} 미만", top)
 
 
+_NET_UNNAMED = (
+    "다른 Windows에는 있지만 이 Windows의 항목이 자료에 없음. 지원이 끝났거나 "
+    "자료의 Windows 이름이 다를 수 있음"
+)
+
+
 class NetJudge:
     """.NET Framework의 파일 버전을 이 Windows의 수정 버전과 비교한다.
 
@@ -282,7 +288,14 @@ class NetJudge:
         if self._version is None or not (self._old or self._net4):
             return [], "설치된 .NET Framework의 버전을 읽지 못함"
         if self._listed and not self._matched:
-            return [], "자료에 이 Windows의 .NET Framework 항목이 없음"
+            # 이 Windows의 항목이 하나도 없으면 모은 결과는 모두 "다른 Windows에는
+            # 있지만"인 확인 필요다. 버리면 취약점 번호와 실제 악용 표시가 빠진다.
+            # 이름에 버전이 없는 Windows처럼 자료의 이름과 맞지 않아도 이렇게 된다.
+            outcome = Outcome(Status.UNKNOWN, _NET_UNNAMED)
+            results = [
+                replace(item, outcome=outcome) for item in self._results.values()
+            ]
+            return results, "자료에 이 Windows의 .NET Framework 항목이 없음"
         return list(self._results.values()), ""
 
     def _find_ids(self, document: Document) -> tuple[set[str], set[str]]:
