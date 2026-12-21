@@ -546,7 +546,14 @@ def windows_month(own: int, others: int) -> dict[str, Any]:
 
 @pytest.mark.parametrize(
     ("own", "others", "ended"),
-    [(1, 20, True), (2, 20, False), (19, 20, False), (0, 0, False)],
+    [
+        (3, 20, True),
+        (4, 20, False),
+        (19, 20, False),
+        (0, 0, False),
+        # 수정이 너무 적은 달은 판단하지 않는다.
+        (0, 19, False),
+    ],
 )
 def test_ended_windows_is_reported(
     site: Site, store: Store, own: int, others: int, ended: bool
@@ -565,6 +572,41 @@ def test_notes_without_build_are_not_counted(site: Site, store: Store) -> None:
         item["Remediations"] = [{"SubType": "Release Notes", "ProductID": ["3"]}]
     site.months["2026-Dec"] = december
     assert not run(site, store, NODE).findings
+
+
+def test_windows_missing_from_newest_month_is_reported(
+    site: Site, store: Store
+) -> None:
+    # Microsoft는 지원이 끝난 Windows를 다음 달 문서에서 뺀다.
+    december = windows_month(0, 20)
+    december["ProductTree"]["FullProductName"] = [
+        item
+        for item in december["ProductTree"]["FullProductName"]
+        if item["Value"] != WINDOWS
+    ]
+    site.months["2026-Dec"] = december
+    result = run(site, store, NODE)
+    reasons = [f.reason for f in result.findings if f.product.startswith("Windows")]
+    assert any("지원이 끝났을 수 있음" in reason for reason in reasons)
+
+
+def test_windows_10_needs_extended_support(site: Site, store: Store) -> None:
+    text = json.dumps(site.months).replace(
+        WINDOWS, "Windows 10 Version 22H2 for x64-based Systems"
+    )
+    site.months = json.loads(text.replace("10.0.26100.", "10.0.19045."))
+    with Fetcher(store, delay=0, transport=httpx.MockTransport(site)) as fetcher:
+        info = WindowsInfo("22H2", "19045.10251", "Client", "AMD64", "Windows 10 Pro")
+        target = Inventory(
+            "PC", "2026-12-16T00:00:00Z", info, (NODE,), (), frozenset(), ()
+        )
+        result = Scanner(fetcher, lambda _: None).run(
+            target, today=date(2026, 12, 16), days=30
+        )
+    assert any("연장 지원" in note for note in result.coverage.notes)
+    assert not any(
+        "연장 지원" in note for note in run(site, store, NODE).coverage.notes
+    )
 
 
 def test_older_month_does_not_decide_support(site: Site, store: Store) -> None:

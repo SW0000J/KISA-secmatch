@@ -18,8 +18,12 @@ _ARCHITECTURES = {
 _FIRST_WINDOWS_11 = 22000
 _KNOWN_AFFECTED = 3
 # 같은 달 자료에서 다른 Windows에 견줘 수정이 이 비율보다 적으면 지원이 끝난 것이다.
-# 지원 중인 버전은 74% 이상, 지원이 끝난 23H2와 Server 2012 R2는 3% 이하였다.
-_SUPPORTED_SHARE = 0.1
+# 2024년 10월부터 2026년 12월 사이의 문서 8개에서 지원 중인 버전은 39% 이상, 지원이
+# 끝난 다음 달의 버전은 5.3% 이하였다. 지원이 끝난 뒤에도 이미 고친 취약점이 늦게
+# 공개되면 수정으로 남는다.
+_SUPPORTED_SHARE = 0.2
+# 수정이 이보다 적은 달은 비율로 판단하기에 건수가 너무 적다.
+_ENOUGH_FIXES = 20
 _WINDOWS_PRODUCT = re.compile(r"Windows (?:10|11|Server) .{1,80}", re.IGNORECASE)
 
 type Fix = Mapping[str, Any]
@@ -75,14 +79,15 @@ class Support:
     @property
     def ended(self) -> bool:
         """다른 Windows에 견줘 수정이 거의 없어 지원이 끝난 것으로 보이는지 확인한다."""
-        return self.own < self.most * _SUPPORTED_SHARE
+        return self.most >= _ENOUGH_FIXES and self.own < self.most * _SUPPORTED_SHARE
 
 
 def count_fixes(info: WindowsInfo, document: Mapping[str, Any]) -> Support | None:
     """이 Windows와 수정이 가장 많은 Windows의 수정 건수를 센다.
 
-    지원이 끝난 Windows도 연장 지원 고객을 위해 자료에 한동안 남는다. 지원 종료일을
-    따로 적어 두지 않고 수정 건수로 알아본다. 이 Windows가 없으면 ``None``이다.
+    지원이 끝난 Windows는 자료에서 바로 빠지거나, 이미 고친 취약점이 늦게 공개된 것만
+    남는다. 지원 종료일을 따로 적어 두지 않고 수정 건수로 알아본다. 문서에 Windows가
+    하나도 없으면 ``None``이다.
     """
     name = msrc_product_name(info)
     windows = {
@@ -90,7 +95,7 @@ def count_fixes(info: WindowsInfo, document: Mapping[str, Any]) -> Support | Non
         for item in document["ProductTree"]["FullProductName"]
         if _WINDOWS_PRODUCT.fullmatch(item["Value"])
     }
-    if name is None or name.casefold() not in windows.values():
+    if name is None or not windows:
         return None
     counts = dict.fromkeys(windows.values(), 0)
     for item in document["Vulnerability"]:
@@ -103,7 +108,7 @@ def count_fixes(info: WindowsInfo, document: Mapping[str, Any]) -> Support | Non
         }
         for product in fixed:
             counts[product] += 1
-    return Support(counts[name.casefold()], max(counts.values()))
+    return Support(counts.get(name.casefold(), 0), max(counts.values()))
 
 
 def judge_windows(

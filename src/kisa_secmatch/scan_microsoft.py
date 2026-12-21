@@ -43,6 +43,7 @@ class MicrosoftScan:
         warn: Callable[[str], None],
         notices: Sequence[Notice],
         exploited: set[str],
+        note: Callable[[str], None] | None = None,
     ) -> None:
         """비교를 준비한다.
 
@@ -51,9 +52,11 @@ class MicrosoftScan:
             warn: 받지 못한 자료를 알리는 함수.
             notices: KISA 공지와 KNVD 공지.
             exploited: 실제 악용이 확인된 취약점.
+            note: 결과를 읽을 때 알아야 할 것을 알리는 함수.
         """
         self._fetcher = fetcher
         self._warn = warn
+        self._note = note or (lambda _: None)
         self._notices = notices
         self._exploited = exploited
         self._related: dict[str, list[Notice]] = {}
@@ -98,7 +101,10 @@ class MicrosoftScan:
             if recent:
                 found = judge_windows(system, updates, document)
                 windows.add(found, newest_regular_build(system, document))
-                windows.support = windows.support or count_fixes(system, document)
+                # 가장 최근 문서로만 판단한다. 지원이 끝난 Windows는 다음 달 문서에서
+                # 빠지므로, 이 Windows가 나온 이전 문서를 쓰면 알아내지 못한다.
+                if windows.support is None:
+                    windows.support = count_fixes(system, document)
             for judge in judges:
                 judge.add(document)
             located.update(item["CVE"] for item in document["Vulnerability"])
@@ -217,12 +223,18 @@ class MicrosoftScan:
             self._warn(
                 "Microsoft 월간 자료 일부에 이 Windows가 없어 나머지만 비교했습니다."
             )
+        if info.installation_type == "Client" and name.startswith("Windows 10 "):
+            self._note(
+                "Windows 10의 일반 버전은 연장 지원(ESU)을 받아야 안내한 업데이트를 "
+                "설치할 수 있습니다. LTSC는 연장 지원 없이 받습니다."
+            )
         found = [self._finding(app, item, MSRC) for item in progress.results.values()]
         support = progress.support
         if support and support.ended:
             # 지원이 끝나면 새 취약점이 자료에 나오지 않아 "영향 없음"만 남는다.
+            found_text = f"수정이 {support.own}건뿐임" if support.own else "수정이 없음"
             reason = (
-                f"최근 Microsoft 자료에 이 Windows의 수정이 {support.own}건뿐임"
+                f"최근 Microsoft 자료에 이 Windows의 {found_text}"
                 f"(다른 Windows는 최대 {support.most}건). 지원이 끝났을 수 있음"
             )
             found.append(_check(name, info.build, reason))

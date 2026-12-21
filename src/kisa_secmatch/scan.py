@@ -172,6 +172,7 @@ class Scanner:
             self._coverage.errors.append,
             [*notices, *domestic],
             self._kev,
+            note=self._coverage.notes.append,
         )
         groups += scan.run(
             system,
