@@ -26,6 +26,10 @@ SERVER = WindowsInfo(
     "21H2", "20348.5000", "Server", "AMD64", "Windows Server 2022 Standard"
 )
 UNNAMED = WindowsInfo("", "17763.5000", "Client", "AMD64", "Windows 10 Enterprise LTSC")
+# 2026년 10월에 연장 지원이 끝났다.
+ENDED_SERVER = WindowsInfo(
+    "", "9600.23470", "Server", "AMD64", "Windows Server 2012 R2 Standard"
+)
 CORE = WindowsInfo(
     "21H2", "20348.5000", "Server Core", "AMD64", "Windows Server 2022 Standard"
 )
@@ -546,51 +550,57 @@ def test_installed_update_with_old_files_needs_check(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("system", "release", "name", "expected"),
     [
-        (PC, "533325", "4.8.1 on Windows 11 version 24H2", True),
+        (PC, "533325", "4.8.1 on Windows 11 version 24H2", "own"),
         # 달마다 이름을 다르게 적는다.
-        (PC, "533325", "4.8.1 on Windows 11 Version 24H2 for x64-based Systems", True),
-        (PC, "533325", "3.5 AND 4.8.1 on Windows 11 version 25H2", False),
-        (PC, "528449", "4.8.1 on Windows 11 version 24H2", False),
-        (PC, "533325", "3.5 on Windows 11 version 24H2", False),
-        (OLD_PC, "528372", "3.5 AND 4.8 on Windows 10 version 22H2", True),
+        (PC, "533325", "4.8.1 on Windows 11 Version 24H2 for x64-based Systems", "own"),
+        (PC, "533325", "3.5 AND 4.8.1 on Windows 11 version 25H2", "other"),
+        (PC, "528449", "4.8.1 on Windows 11 version 24H2", "none"),
+        (PC, "533325", "3.5 on Windows 11 version 24H2", "none"),
+        (OLD_PC, "528372", "3.5 AND 4.8 on Windows 10 version 22H2", "own"),
         (
             OLD_PC,
             "528372",
             "3.5 AND 4.8 on Windows 10 Version 22H2 for 32-bit Systems",
-            True,
+            "own",
         ),
-        (SERVER, "528449", "3.5 AND 4.8 on Windows Server 2022", True),
+        (SERVER, "528449", "3.5 AND 4.8 on Windows Server 2022", "own"),
         (
             SERVER,
             "461814",
             "3.5 AND 4.6.2/4.7/4.7.1/4.7.2 on Windows Server 2022",
-            True,
+            "own",
         ),
-        (SERVER, "461814", "3.5 AND 4.8 on Windows Server 2022", False),
+        (SERVER, "461814", "3.5 AND 4.8 on Windows Server 2022", "none"),
         (
             CORE,
             "528449",
             "3.5 AND 4.8 on Windows Server 2022 (Server Core installation)",
-            True,
+            "own",
         ),
-        (SERVER, "528449", "3.5 AND 4.8 on Windows Server 2019", False),
+        (SERVER, "528449", "3.5 AND 4.8 on Windows Server 2019", "other"),
         # 이름에 버전이 없는 Windows
-        (UNNAMED, "528449", "3.5 AND 4.8 on Windows 10 version 1809", False),
+        (UNNAMED, "528449", "3.5 AND 4.8 on Windows 10 version 1809", "other"),
     ],
 )
 def test_net_framework_uses_data_of_this_windows(
-    tmp_path: Path, system: WindowsInfo, release: str, name: str, expected: bool
+    tmp_path: Path, system: WindowsInfo, release: str, name: str, expected: str
 ) -> None:
     site = Site(
         **{"2026_Dec": document((CVE, f"Microsoft .NET Framework {name}", "4.9.1.0"))}
     )
     part = Component("net4", "4.8.1.0", release, "")
     (found,) = judge(tmp_path, site, part, system=system).groups.values()
-    if expected:
-        assert [(item.cve, item.verdict) for item in found] == [(CVE, Verdict.AFFECTED)]
-    else:
-        assert [(item.cve, item.verdict) for item in found] == [("", Verdict.CHECK)]
-        assert "항목이 없음" in found[0].reason
+    found_brief = [(item.cve, item.verdict) for item in found]
+    if expected == "own":
+        assert found_brief == [(CVE, Verdict.AFFECTED)]
+        return
+    # 같은 버전이 다른 Windows에만 있으면 그 취약점도 확인 필요로 남는다.
+    cves = [CVE, ""] if expected == "other" else [""]
+    assert found_brief == [(cve, Verdict.CHECK) for cve in cves]
+    assert "항목이 없음" in found[-1].reason
+    if expected == "other":
+        assert "Windows 이름이 다를 수 있음" in found[0].reason
+        assert found[0].notices and found[0].exploited
 
 
 def test_net_framework_without_fix_needs_check(tmp_path: Path) -> None:
@@ -659,6 +669,22 @@ def test_ended_windows_is_not_safe(tmp_path: Path) -> None:
     found = {item.cve: item.verdict for item in groups[".NET Framework"]}
     # 11월에는 이 Windows의 수정이 있으므로, 그때 빠진 것은 영향이 없는 것이다.
     assert found == {old: Verdict.NOT_AFFECTED, new: Verdict.CHECK}
+
+
+def test_ended_windows_without_own_lines_keeps_vulnerabilities(tmp_path: Path) -> None:
+    # 지원이 끝난 다음 달부터는 이 Windows의 .NET Framework 항목이 문서에 하나도
+    # 없다. 공지 기간을 줄이면 이 Windows가 나온 마지막 문서를 보지 않게 된다.
+    other = "Microsoft .NET Framework 3.5 AND 4.8 on Windows Server 2016"
+    months = {"2026_Dec": document((CVE, other, "4.8.4813.0")), "2026_Nov": document()}
+    site = Site(**months)
+    part = Component("net4", "4.8.4811.0", "528049", "")
+    groups = judge(tmp_path, site, part, system=ENDED_SERVER, oldest=date(2026, 11, 21))
+    found = groups[".NET Framework"]
+    assert {item.verdict for item in found} == {Verdict.CHECK}
+    (vulnerable,) = [item for item in found if item.cve == CVE]
+    assert vulnerable.notices and vulnerable.exploited
+    assert "지원이 끝났거나" in vulnerable.reason
+    assert any("항목이 없음" in item.reason for item in found)
 
 
 def test_other_net_framework_version_is_not_ended(tmp_path: Path) -> None:
