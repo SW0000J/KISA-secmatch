@@ -20,7 +20,7 @@
 <tr><th>서버</th><th>운영체제</th><th>실제 악용</th><th>업데이트 필요</th><th>수정 버전 없음</th><th>확인 필요</th><th>설치 목록</th></tr>
 {% for host in hosts %}
 <tr>
-<td><a href="#{{ host.anchor }}">{{ host.result.inventory.host }}</a><br><span class="sub">{{ host.source }}</span></td>
+<td><a href="#{{ host.anchor }}">{{ host.name }}</a><br><span class="sub">{{ host.source }}</span></td>
 <td>{{ host.system }}</td>
 <td>{% if host.exploited %}<b class="hot">{{ host.exploited }}건</b>{% else %}없음{% endif %}</td>
 <td>{% if host.affected %}<b class="hot">{{ host.affected|length }}개 제품</b>{% else %}없음{% endif %}</td>
@@ -48,7 +48,7 @@
 
 {% for host in hosts %}
 <section id="{{ host.anchor }}">
-<h2>{{ host.result.inventory.host }}: {{ host.affected|length }}개 제품에 업데이트 필요</h2>
+<h2>{{ host.name }}: {{ host.affected|length }}개 제품에 업데이트 필요</h2>
 <p class="sub">{{ host.source }} · {{ host.system }} · 설치 목록 {{ host.collected }} (한국 시간)</p>
 {{ parts.sections(host.result, host.affected, host.waiting, host.check, 3) }}
 <p><a href="#top">맨 위로</a></p>

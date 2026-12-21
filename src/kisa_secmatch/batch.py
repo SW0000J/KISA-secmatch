@@ -1,5 +1,6 @@
 """여러 대의 설치 목록을 한 번에 점검한다."""
 
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ from kisa_secmatch.inventory import Inventory, InventoryError, parse_inventory
 from kisa_secmatch.scan import PackageJudge, Result, Scanner, fetch_sources
 
 _SUFFIX = ".tsv"
+_PATTERN = re.compile(r"[*?[]")
+_NO_NAME = "(이름 없음)"
 
 
 @dataclass(frozen=True)
@@ -40,32 +43,41 @@ class Checked:
     result: Result
 
 
-def find_files(paths: Iterable[Path]) -> list[Path]:
-    """폴더는 그 안의 .tsv 파일로 바꾼다. 같은 파일은 한 번만 넣는다.
+def host_name(inventory: Inventory) -> str:
+    """결과에 보여 줄 컴퓨터 이름. 비어 있으면 링크를 누를 수 없어 대신 적는다."""
+    return inventory.host or _NO_NAME
 
-    폴더 안의 링크는 따라가지 않는다. 남이 건넨 폴더의 링크가 폴더 밖의 파일을
-    가리키면 그 내용 일부가 오류 문구로 결과에 남을 수 있다.
+
+def find_files(paths: Iterable[Path]) -> list[Path]:
+    """폴더와 *.tsv 같은 이름 패턴을 파일로 바꾼다. 같은 파일은 한 번만 넣는다.
+
+    폴더와 패턴으로 찾을 때는 링크를 따라가지 않는다. 남이 건넨 폴더의 링크가
+    폴더 밖의 파일을 가리키면 그 내용 일부가 오류 문구로 결과에 남을 수 있다.
 
     Raises:
-        InventoryError: 폴더에 .tsv 파일이 없을 때.
+        InventoryError: 폴더에 .tsv 파일이 없거나 패턴에 맞는 파일이 없을 때.
     """
     found: dict[Path, Path] = {}
     for path in paths:
         if path.is_dir():
-            files = sorted(
-                item
-                for item in path.iterdir()
-                if item.suffix.lower() == _SUFFIX
-                and item.is_file()
-                and not item.is_symlink()
-            )
+            files = [item for item in path.iterdir() if item.suffix.lower() == _SUFFIX]
+            files = _regular(files)
             if not files:
                 raise InventoryError(f"폴더에 수집 결과(.tsv)가 없습니다: {path}")
-            for item in files:
-                found.setdefault(item.resolve(), item.absolute())
+        elif not path.exists() and _PATTERN.search(path.name):
+            # PowerShell과 cmd는 *.tsv를 파일 이름으로 바꿔 주지 않는다.
+            files = _regular(path.parent.glob(path.name))
+            if not files:
+                raise InventoryError(f"이름이 맞는 파일이 없습니다: {path.name}")
         else:
-            found.setdefault(path.resolve(), path.absolute())
+            files = [path]
+        for item in files:
+            found.setdefault(item.resolve(), item.absolute())
     return list(found.values())
+
+
+def _regular(paths: Iterable[Path]) -> list[Path]:
+    return sorted(item for item in paths if item.is_file() and not item.is_symlink())
 
 
 def read_inventory(path: Path) -> Inventory:
@@ -142,7 +154,7 @@ def scan_all(
     checked = []
     for number, item in enumerate(loaded, 1):
         if many:
-            name = item.inventory.host
+            name = host_name(item.inventory)
             progress(f"[{number}/{len(loaded)}] {name} ({item.name})")
         scanner = Scanner(fetcher, indented, judge)
         checked.append(Checked(item.name, scanner.judge(item.inventory, sources)))

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from kisa_secmatch.batch import Checked, Failed
+from kisa_secmatch.batch import Checked, Failed, host_name
 from kisa_secmatch.inventory import LinuxInfo
 from kisa_secmatch.judge.package_versions import highest
 from kisa_secmatch.judge.windows import msrc_product_name
@@ -122,6 +122,7 @@ class Host:
 
     anchor: str
     source: str
+    name: str
     # 이름이 같은 서버가 있으면 파일 이름을 붙여 구분한다.
     label: str
     system: str
@@ -173,9 +174,11 @@ def render_many(
     """여러 대의 결과를 한 화면에 모은다. 맨 위에 서버별 요약을 둔다."""
     names: dict[str, list[str]] = {}
     for item in checked:
-        names.setdefault(item.result.inventory.host, []).append(item.source)
+        names.setdefault(host_name(item.result.inventory), []).append(item.source)
     hosts = [
-        _host(number, item, now, unique=len(names[item.result.inventory.host]) == 1)
+        _host(
+            number, item, now, unique=len(names[host_name(item.result.inventory)]) == 1
+        )
         for number, item in enumerate(checked, 1)
     ]
     first = checked[0].result
@@ -200,7 +203,7 @@ def render_many(
 
 def _host(number: int, item: Checked, now: datetime, *, unique: bool) -> Host:
     result = item.result
-    host = result.inventory.host
+    host = host_name(result.inventory)
     system = result.inventory.system
     if isinstance(system, LinuxInfo):
         name = system.name or f"{system.id} {system.version}"
@@ -211,6 +214,7 @@ def _host(number: int, item: Checked, now: datetime, *, unique: bool) -> Host:
     return Host(
         anchor=f"host-{number}",
         source=item.source,
+        name=host,
         label=host if unique else f"{host} ({item.source})",
         system=name,
         result=result,

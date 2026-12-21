@@ -13,6 +13,7 @@ from kisa_secmatch.batch import (
     Failed,
     Loaded,
     find_files,
+    host_name,
     load,
     read_inventory,
     scan_all,
@@ -94,7 +95,12 @@ def _scan(args: argparse.Namespace) -> int:
     single = len(paths) == 1
     failed: list[Failed] = []
     if single:
-        loaded = [Loaded(paths[0], paths[0].name, read_inventory(paths[0]))]
+        try:
+            inventory = read_inventory(paths[0])
+        except InventoryError as error:
+            # 어느 파일인지 알려 준다. 전체 경로는 오류 문구에 넣지 않는다.
+            raise InventoryError(f"{paths[0].name}: {error}") from error
+        loaded = [Loaded(paths[0], paths[0].name, inventory)]
     else:
         loaded, failed = load(paths)
         for item in failed:
@@ -192,7 +198,7 @@ def _summary_many(checked: list[Checked], failed: list[Failed]) -> None:
         ready = [entry for entry in affected if not entry.waiting]
         check = group(result.findings, Verdict.CHECK)
         exploited = sum(entry.exploited for entry in [*affected, *check])
-        line = f"  {result.inventory.host} ({item.source}): "
+        line = f"  {host_name(result.inventory)} ({item.source}): "
         if exploited:
             line += f"실제 악용 {exploited}건, "
         line += f"업데이트 필요 {len(ready)}개"

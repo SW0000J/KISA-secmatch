@@ -39,6 +39,23 @@ def test_folder_is_replaced_by_its_lists(tmp_path: Path) -> None:
     assert [path.name for path in found] == ["a.TSV", "b.tsv"]
 
 
+def test_name_pattern_is_replaced_by_files(tmp_path: Path) -> None:
+    # PowerShell은 *.tsv를 파일 이름으로 바꾸지 않고 그대로 넘긴다.
+    for name in ("b.tsv", "a.tsv", "c.txt", "x[1].tsv"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    found = find_files([tmp_path / "*.tsv"])
+    assert [path.name for path in found] == ["a.tsv", "b.tsv", "x[1].tsv"]
+    assert [path.name for path in find_files([tmp_path / "?.tsv"])] == [
+        "a.tsv",
+        "b.tsv",
+    ]
+    assert [path.name for path in find_files([tmp_path / "[b].tsv"])] == ["b.tsv"]
+    # 있는 파일은 이름에 [ ]가 있어도 그 파일 하나다.
+    assert [path.name for path in find_files([tmp_path / "x[1].tsv"])] == ["x[1].tsv"]
+    with pytest.raises(InventoryError, match=r"\*\.csv"):
+        find_files([tmp_path / "*.csv"])
+
+
 def test_empty_folder_is_error(tmp_path: Path) -> None:
     with pytest.raises(InventoryError, match=r"\.tsv"):
         find_files([tmp_path])
@@ -292,3 +309,20 @@ def test_database_is_kept_for_every_linux_list(
     code, sessions, _ = fake_run(monkeypatch, tmp_path, WINDOWS, UBUNTU, copy)
     assert code == 0
     assert [(item.uses, item.closed) for item in sessions] == [(2, True)]
+
+
+def test_single_unreadable_file_is_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "missing.tsv"
+    code = main(["--inventory", str(missing), "--data", str(tmp_path), "--no-open"])
+    assert code == 3
+    error = capsys.readouterr().err
+    assert "missing.tsv: " in error
+    assert str(tmp_path) not in error
+
+
+def test_server_without_name_can_be_opened() -> None:
+    page = render_many([checked("a.tsv", ""), checked("b.tsv", "db")], [], NOW)
+    assert '<a href="#host-1">(이름 없음)</a>' in page
+    assert "<h2>(이름 없음): " in page
