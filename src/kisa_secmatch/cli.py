@@ -2,10 +2,9 @@
 
 import argparse
 import io
-import re
 import sys
 import webbrowser
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from kisa_secmatch.batch import (
@@ -22,7 +21,13 @@ from kisa_secmatch.feeds.http import DAY, Fetcher
 from kisa_secmatch.feeds.kisa import KNVD_SAVED
 from kisa_secmatch.grype import VERSION, Grype, GrypeError, Session, remove_leftover
 from kisa_secmatch.inventory import InventoryError, LinuxInfo, collect
+from kisa_secmatch.lock import BusyError, DataLock
 from kisa_secmatch.models import Verdict
+from kisa_secmatch.notify import deliver, notify_failure, ready
+from kisa_secmatch.notify.command import EXIT_NOTIFY, notify_main
+from kisa_secmatch.notify.config import NotifyError
+from kisa_secmatch.notify.outbox import FileSender
+from kisa_secmatch.output import say as _say
 from kisa_secmatch.report import group, render, render_many
 from kisa_secmatch.scan import Result
 from kisa_secmatch.store import Store
@@ -30,8 +35,9 @@ from kisa_secmatch.store import Store
 _SCRIPT = "collector/windows/kisa-sec-collect.ps1"
 _EXIT_INVENTORY = 3
 _EXIT_GRYPE = 4
-# 수집 결과의 글자로 터미널의 제목이나 화면을 바꾸지 못하게 한다.
-_CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+_EXIT_BUSY = 6
+# 다른 실행이 이보다 오래 잠그고 있으면 멈춘 것으로 보고 알린다.
+_STUCK = timedelta(hours=6)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,15 +46,68 @@ def main(argv: list[str] | None = None) -> int:
         # 한국어 Windows의 기본 출력 형식은 UTF-8이 아니다.
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["notify"]:
+        return notify_main(argv[1:])
     args = _parser().parse_args(argv)
+    data: Path = args.data.resolve()
     try:
-        return _scan(args)
+        # 정기 실행과 직접 실행이 겹치면 Grype 자료나 알림 기록을 서로 지울 수 있다.
+        with DataLock(data) as lock:
+            if lock.warning:
+                _say(f"주의: {lock.warning}", error=True)
+            return _run(args, data)
+    except BusyError as error:
+        _say(f"오류: {error}", error=True)
+        since = error.since
+        if args.notify and since and datetime.now(UTC) - since > _STUCK:
+            # 멈춘 실행이 잠금을 쥐고 있으면 정기 실행이 조용히 서 버린다.
+            hours = int((datetime.now(UTC) - since).total_seconds() // 3600)
+            _failure(data, f"다른 점검이 {hours}시간째 끝나지 않음: {data}")
+        return _EXIT_BUSY
+
+
+def _run(args: argparse.Namespace, data: Path) -> int:
+    if args.notify:
+        try:
+            # 점검에 몇 분이 걸리므로 알림을 보낼 수 없으면 먼저 멈춘다.
+            ready(data)
+        except NotifyError as error:
+            _say(f"오류: {error}", error=True)
+            return EXIT_NOTIFY
+    try:
+        return _scan(args, data)
     except InventoryError as error:
-        _say(f"오류: {error}", error=True)
-        return _EXIT_INVENTORY
+        code, reason = _EXIT_INVENTORY, str(error)
     except GrypeError as error:
-        _say(f"오류: {error}", error=True)
-        return _EXIT_GRYPE
+        code, reason = _EXIT_GRYPE, str(error)
+    except Exception as error:
+        # 정기 실행이 조용히 멈추면 안전하다고 오해한다. 알린 뒤 그대로 끝낸다.
+        if args.notify:
+            _failure(data, f"예상하지 못한 오류: {type(error).__name__}: {error}")
+        raise
+    _say(f"오류: {reason}", error=True)
+    if args.notify:
+        _failure(data, reason)
+    return code
+
+
+def _failure(data: Path, reason: str) -> None:
+    now = datetime.now(UTC)
+    try:
+        outcome = notify_failure(data, reason, now, FileSender(data, now))
+    except Exception as error:  # noqa: BLE001 - 원래 오류를 가리지 않는다.
+        _say(
+            f"주의: 실패 알림을 보내지 못함: {type(error).__name__}: {error}",
+            error=True,
+        )
+        return
+    for warning in outcome.warnings:
+        _say(f"주의: {warning}", error=True)
+    if outcome.sent:
+        _say(f"실패 알림을 보냄: {', '.join(outcome.sent)}", error=True)
+    for address, problem in outcome.failed.items():
+        _say(f"주의: {address}에 실패 알림을 보내지 못함: {problem}", error=True)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -78,11 +137,18 @@ def _parser() -> argparse.ArgumentParser:
         "--data", type=Path, default=Path("data"), help="결과와 자료를 둘 폴더"
     )
     parser.add_argument("--no-open", action="store_true", help="결과를 열지 않음")
+    parser.add_argument(
+        "--notify",
+        action="store_true",
+        help=(
+            "지난 알림 이후 새로 생긴 취약점을 등록한 주소로 알림. 받는 주소는 "
+            "kisa-secmatch notify 명령으로 관리"
+        ),
+    )
     return parser
 
 
-def _scan(args: argparse.Namespace) -> int:
-    data: Path = args.data.resolve()
+def _scan(args: argparse.Namespace, data: Path) -> int:
     data.mkdir(parents=True, exist_ok=True)
     remove_leftover(data / "grype")
     if args.inventory is None:
@@ -141,14 +207,40 @@ def _scan(args: argparse.Namespace) -> int:
         output.write_text(render_many(checked, failed, now), encoding="utf-8")
         _summary_many(checked, failed)
     print(f"결과: {output}")
+    notified = _notify(data, checked, failed, now, output) if args.notify else True
     if not args.no_open:
         webbrowser.open(output.as_uri())
+    if not notified:
+        return EXIT_NOTIFY
     # 결과는 만들었지만 점검하지 못한 서버가 있다는 것을 알린다.
     return _EXIT_INVENTORY if failed else 0
 
 
-def _say(text: str, *, error: bool = False) -> None:
-    print(_CONTROL.sub("?", text), file=sys.stderr if error else sys.stdout)
+def _notify(
+    data: Path,
+    checked: list[Checked],
+    failed: list[Failed],
+    now: datetime,
+    output: Path,
+) -> bool:
+    """알림을 보낸다. 모든 받는 사람에게 보냈으면 True다."""
+    try:
+        outcome = deliver(data, checked, failed, now, output, FileSender(data, now))
+    except (NotifyError, OSError) as error:
+        _say(f"오류: 알림을 보내지 못함: {error}", error=True)
+        return False
+    for warning in outcome.warnings:
+        _say(f"주의: {warning}", error=True)
+    if outcome.sent:
+        _say(f"알림을 보냄: {', '.join(outcome.sent)} (보낸 메일: {data / 'outbox'})")
+    if outcome.skipped:
+        _say(f"새로 알릴 것이 없음: {', '.join(outcome.skipped)}")
+    for address, problem in outcome.failed.items():
+        _say(
+            f"주의: {address}에 보내지 못함. 다음 실행에 다시 보냄: {problem}",
+            error=True,
+        )
+    return not outcome.failed
 
 
 def _prepare_grype(data: Path, *, install: bool, uses: int) -> Session:

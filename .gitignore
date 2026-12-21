@@ -20,6 +20,15 @@ token
 *.csr
 *.p12
 *.pfx
+# 알림 설정과 보낸 메일: 받는 주소, 메일 서버 정보, 서버의 취약점이 들어 있음
+notify*.toml
+notify-state*.json
+smtp*.toml
+smtp*.json
+*.secret
+*.eml
+.kisa-secmatch.lock
+*.tmp
 
 # 3. 수집 결과와 DB: 서버 이름, 설치 목록, 취약점이 들어 있음
 /data/

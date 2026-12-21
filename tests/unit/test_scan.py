@@ -919,6 +919,10 @@ def test_feed_failure_is_reported_for_every_list(site: Site, store: Store) -> No
     for item in checked:
         errors = item.result.coverage.errors
         assert any("실제 악용 목록" in error for error in errors)
+        # 모든 서버에 같은 오류라는 것을 알림에서 구분한다.
+        assert item.result.coverage.shared == [
+            error for error in errors if "실제 악용 목록" in error
+        ]
 
 
 def test_reused_scanner_starts_fresh(site: Site, store: Store) -> None:
