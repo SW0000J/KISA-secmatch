@@ -10,8 +10,8 @@ from kisa_secmatch.lock import BusyError, DataLock
 from kisa_secmatch.notify import Outcome, make_sender, send_notice
 from kisa_secmatch.notify.config import (
     CONFIG,
-    PASSWORD_ENV,
-    PASSWORD_FILE,
+    LOGIN_ENV,
+    LOGIN_FILE,
     SECURITIES,
     SMTP,
     NotifyError,
@@ -147,7 +147,7 @@ def _setup(args: argparse.Namespace, data: Path) -> int:
             f"메일 서버: {found.host}:{found.port} ({found.security}), 계정 {found.user}"
         )
         say(
-            f"비밀번호는 환경 변수 {PASSWORD_ENV}나 {data / PASSWORD_FILE} 파일에 "
+            f"비밀번호는 환경 변수 {LOGIN_ENV}나 {data / LOGIN_FILE} 파일에 "
             "직접 넣으세요. 설정 파일에는 쓰지 않습니다."
         )
     else:

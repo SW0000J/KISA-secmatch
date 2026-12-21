@@ -114,7 +114,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     Fake.sender_reply = (250, b"ok")
     monkeypatch.setattr(module.smtplib, "SMTP", Fake)
     monkeypatch.setattr(module.smtplib, "SMTP_SSL", FakeSsl)
-    monkeypatch.delenv(config.PASSWORD_ENV, raising=False)
+    monkeypatch.delenv(config.LOGIN_ENV, raising=False)
     yield
 
 
@@ -224,26 +224,28 @@ def test_probe_reports_without_sending() -> None:
 def test_password_comes_from_environment_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / config.PASSWORD_FILE).write_text("from-file\n", encoding="utf-8")
+    (tmp_path / config.LOGIN_FILE).write_text("from-file\n", encoding="utf-8")
     if os.name == "posix":
-        (tmp_path / config.PASSWORD_FILE).chmod(0o600)
+        (tmp_path / config.LOGIN_FILE).chmod(0o600)
     assert config.read_password(tmp_path) == "from-file"
-    monkeypatch.setenv(config.PASSWORD_ENV, "from-env")
+    monkeypatch.setenv(config.LOGIN_ENV, "from-env")
     assert config.read_password(tmp_path) == "from-env"
 
 
 @pytest.mark.parametrize("text", [None, "", "\n"])
 def test_missing_password_is_explained(tmp_path: Path, text: str | None) -> None:
     if text is not None:
-        (tmp_path / config.PASSWORD_FILE).write_text(text, encoding="utf-8")
-    with pytest.raises(NotifyError, match=config.PASSWORD_ENV):
+        (tmp_path / config.LOGIN_FILE).write_text(text, encoding="utf-8")
+        if os.name == "posix":
+            (tmp_path / config.LOGIN_FILE).chmod(0o600)
+    with pytest.raises(NotifyError, match=config.LOGIN_ENV):
         config.read_password(tmp_path)
 
 
 def test_password_readable_by_others_is_refused(tmp_path: Path) -> None:
     if os.name != "posix":
         pytest.skip("Linux에서만 확인함")
-    path = tmp_path / config.PASSWORD_FILE
+    path = tmp_path / config.LOGIN_FILE
     path.write_text("secret\n", encoding="utf-8")
     path.chmod(0o644)
     with pytest.raises(NotifyError, match="읽을 수 있는 비밀번호"):
@@ -257,7 +259,7 @@ def test_linked_password_file_is_refused(tmp_path: Path) -> None:
     target = tmp_path / "elsewhere.txt"
     target.write_text("secret\n", encoding="utf-8")
     try:
-        (tmp_path / config.PASSWORD_FILE).symlink_to(target)
+        (tmp_path / config.LOGIN_FILE).symlink_to(target)
     except OSError:
         pytest.skip("링크를 만들 권한이 없음")
     with pytest.raises(NotifyError, match="링크"):
@@ -317,11 +319,11 @@ def test_sender_follows_settings(
     config.setup(tmp_path, "alert@example.com", [])
     assert isinstance(make_sender(tmp_path, config.load(tmp_path), NOW), FileSender)
     smtp_folder(tmp_path, "a@example.com")
-    with pytest.raises(NotifyError, match=config.PASSWORD_ENV):
+    with pytest.raises(NotifyError, match=config.LOGIN_ENV):
         make_sender(tmp_path, config.load(tmp_path), NOW)
-    with pytest.raises(NotifyError, match=config.PASSWORD_ENV):
+    with pytest.raises(NotifyError, match=config.LOGIN_ENV):
         ready(tmp_path)
-    monkeypatch.setenv(config.PASSWORD_ENV, SECRET)
+    monkeypatch.setenv(config.LOGIN_ENV, SECRET)
     sender = make_sender(tmp_path, config.load(tmp_path), NOW)
     outcome = send_notice(tmp_path, ["a@example.com"], "시험", "x", NOW, sender)
     assert outcome.sent == ["a@example.com"]
@@ -336,7 +338,7 @@ def test_notify_without_password_stops_before_scan(
         ["--inventory", str(WINDOWS), "--data", str(tmp_path), "--notify", "--no-open"]
     )
     assert code == 5
-    assert config.PASSWORD_ENV in capsys.readouterr().err
+    assert config.LOGIN_ENV in capsys.readouterr().err
     assert not (tmp_path / "report.html").exists()
 
 
@@ -355,11 +357,11 @@ def test_smtp_commands(
     ]
     assert main([*setup, "--security", "ssl", *data]) == 0
     out = capsys.readouterr().out
-    assert "mail.example.com:465 (ssl)" in out and config.PASSWORD_ENV in out
+    assert "mail.example.com:465 (ssl)" in out and config.LOGIN_ENV in out
     assert main(["notify", "probe", *data]) == 0
     assert "PLAIN" in capsys.readouterr().out
     assert main(["notify", "probe", "--login", *data]) == 5
-    monkeypatch.setenv(config.PASSWORD_ENV, SECRET)
+    monkeypatch.setenv(config.LOGIN_ENV, SECRET)
     assert main(["notify", "probe", "--login", *data]) == 0
     assert "로그인 성공" in capsys.readouterr().out
     assert main(["notify", "add", "a@example.com", *data]) == 0
@@ -390,7 +392,7 @@ def test_password_characters_never_reach_messages() -> None:
 def test_non_ascii_password_is_refused_without_showing_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(config.PASSWORD_ENV, "비밀번호1")
+    monkeypatch.setenv(config.LOGIN_ENV, "비밀번호1")
     with pytest.raises(NotifyError) as caught:
         config.read_password(tmp_path)
     assert "비밀번호1" not in str(caught.value) and "쓸 수 없는 글자" in str(
@@ -399,23 +401,23 @@ def test_non_ascii_password_is_refused_without_showing_it(
 
 
 def test_password_file_with_bom_is_read(tmp_path: Path) -> None:
-    (tmp_path / config.PASSWORD_FILE).write_bytes(b"\xef\xbb\xbfabc123\r\n")
+    (tmp_path / config.LOGIN_FILE).write_bytes(b"\xef\xbb\xbfabc123\r\n")
     if os.name == "posix":
-        (tmp_path / config.PASSWORD_FILE).chmod(0o600)
+        (tmp_path / config.LOGIN_FILE).chmod(0o600)
     assert config.read_password(tmp_path) == "abc123"
 
 
 def test_broken_password_file_does_not_show_bytes(tmp_path: Path) -> None:
-    (tmp_path / config.PASSWORD_FILE).write_bytes(b"ab\xffcd\n")
+    (tmp_path / config.LOGIN_FILE).write_bytes(b"ab\xffcd\n")
     if os.name == "posix":
-        (tmp_path / config.PASSWORD_FILE).chmod(0o600)
+        (tmp_path / config.LOGIN_FILE).chmod(0o600)
     with pytest.raises(NotifyError) as caught:
         config.read_password(tmp_path)
     assert "xff" not in str(caught.value) and "UTF-8" in str(caught.value)
 
 
 def test_notepad_name_is_explained(tmp_path: Path) -> None:
-    (tmp_path / f"{config.PASSWORD_FILE}.txt").write_text("abc\n", encoding="utf-8")
+    (tmp_path / f"{config.LOGIN_FILE}.txt").write_text("abc\n", encoding="utf-8")
     with pytest.raises(NotifyError, match="이름을 smtp.secret로"):
         config.read_password(tmp_path)
 

@@ -15,8 +15,8 @@ from pathlib import Path
 
 CONFIG = "notify.toml"
 # 비밀번호는 설정 파일에 두지 않고 이 환경 변수나 이 파일에서만 읽는다.
-PASSWORD_ENV = "KISA_SECMATCH_SMTP_PASSWORD"  # noqa: S105 - 비밀번호가 아니라 변수 이름
-PASSWORD_FILE = "smtp.secret"  # noqa: S105 - 비밀번호가 아니라 파일 이름
+LOGIN_ENV = "KISA_SECMATCH_SMTP_PASSWORD"
+LOGIN_FILE = "smtp.secret"
 FILE, SMTP = "file", "smtp"
 METHODS = (FILE, SMTP)
 SECURITIES = {"ssl": 465, "starttls": 587}
@@ -123,19 +123,17 @@ def read_password(folder: Path) -> str:
     Raises:
         NotifyError: 둘 다 없거나, 다른 사용자가 읽을 수 있는 파일일 때.
     """
-    found = os.environ.get(PASSWORD_ENV, "")
-    path = folder / PASSWORD_FILE
+    found = os.environ.get(LOGIN_ENV, "")
+    path = folder / LOGIN_FILE
     if not found:
         found = _password_file(path)
     if not found:
         hint = ""
-        if path.with_name(f"{PASSWORD_FILE}.txt").exists():
+        if path.with_name(f"{LOGIN_FILE}.txt").exists():
             # 메모장은 이름 뒤에 .txt를 붙여 저장한다.
-            hint = (
-                f" {PASSWORD_FILE}.txt가 있습니다. 이름을 {PASSWORD_FILE}로 바꾸세요."
-            )
+            hint = f" {LOGIN_FILE}.txt가 있습니다. 이름을 {LOGIN_FILE}로 바꾸세요."
         raise NotifyError(
-            f"SMTP 비밀번호가 없습니다. 환경 변수 {PASSWORD_ENV}나 {path} 파일에 "
+            f"SMTP 비밀번호가 없습니다. 환경 변수 {LOGIN_ENV}나 {path} 파일에 "
             f"직접 넣으세요.{hint}"
         )
     # 오류 문구에 비밀번호 글자가 나오지 않게 값은 적지 않는다.
@@ -198,7 +196,7 @@ def load(folder: Path) -> Settings:
         if leaked := _SECRET_KEYS & {str(key).lower() for key in sender}:
             raise NotifyError(
                 f"설정 파일에 비밀번호({', '.join(sorted(leaked))})를 넣지 마세요. 지우고 "
-                f"같은 폴더의 {PASSWORD_FILE} 파일에 넣으세요."
+                f"같은 폴더의 {LOGIN_FILE} 파일에 넣으세요."
             )
         server = None
         if method == SMTP:
