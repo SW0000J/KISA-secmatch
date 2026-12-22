@@ -38,15 +38,32 @@ function Invoke-Script([string]$Path, [string[]]$Arguments = @()) {
 
 Write-Output '--- control node'
 Invoke-Tool @('upload', 'server', '-o', "$Work\server.ps1") | Out-Null
+$sshdConfig = Join-Path $env:ProgramData 'ssh\sshd_config'
+$service = Get-Service -Name sshd -ErrorAction SilentlyContinue
+if ($service -and $service.Status -eq 'Running') {
+    # An sshd that is already in use keeps its global settings.
+    $before = [IO.File]::ReadAllText($sshdConfig)
+    $result = Invoke-Script "$Work\server.ps1"
+    Assert-True ($result.Code -eq 0) 'server script runs with an sshd already in use'
+    Assert-True ($result.Text -match 'already running') 'it warns that global settings were left alone'
+    $config = [IO.File]::ReadAllText($sshdConfig)
+    Assert-True ($config -notmatch '(?m)^AllowGroups') 'an sshd already in use keeps its global settings'
+    Assert-True ($config.Contains(($before -replace '\s+$', ''))) 'the existing settings are kept'
+    # Stop it to check the case where kisa-secmatch turns sshd on.
+    Stop-Service -Name sshd
+}
 $result = Invoke-Script "$Work\server.ps1"
 Assert-True ($result.Code -eq 0) 'server script runs'
-$config = [IO.File]::ReadAllText((Join-Path $env:ProgramData 'ssh\sshd_config'))
+$config = [IO.File]::ReadAllText($sshdConfig)
 Assert-True ($config -match '(?m)^AllowGroups kisa-upload') 'a newly started sshd accepts only upload accounts'
+Assert-True ($config.IndexOf('AllowGroups kisa-upload') -lt $config.IndexOf('Match Group kisa-upload')) 'global settings come before the Match blocks'
+Assert-True (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP').Enabled.Equals([Microsoft.PowerShell.Cmdletization.GeneratedTypes.NetSecurity.Enabled]::True)) 'the firewall rule is off until a VM is registered'
 Assert-True ((Get-Service sshd).Status -eq 'Running') 'sshd runs'
 $again = Invoke-Script "$Work\server.ps1"
 Assert-True ($again.Code -eq 0) 'server script runs again'
-$config = [IO.File]::ReadAllText((Join-Path $env:ProgramData 'ssh\sshd_config'))
+$config = [IO.File]::ReadAllText($sshdConfig)
 Assert-True (([regex]::Matches($config, 'Match Group kisa-upload')).Count -eq 1) 'running again keeps one Match block'
+Assert-True (([regex]::Matches($config, '(?m)^AllowGroups kisa-upload')).Count -eq 1) 'running again keeps the global settings once'
 
 Write-Output '--- PC setup'
 $hostkey = Invoke-Tool @('upload', 'hostkey', '--host', '127.0.0.1')

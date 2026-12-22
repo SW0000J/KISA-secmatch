@@ -1122,7 +1122,10 @@ def test_schedule_uses_absolute_paths(tmp_path: Path) -> None:
         assert "-StartWhenAvailable" in lines and "-Settings $settings" in lines
     else:
         assert "systemctl --user enable --now kisa-secmatch.timer" in lines
-        assert any(line.startswith("0 9 * * * ") for line in lines.splitlines())
+        # cron은 이 컴퓨터의 시간대로 한국 시각 09:00을 적는다(UTC면 0 0).
+        nine = command.local_nine()
+        cron = f"{nine.minute} {nine.hour} * * * "
+        assert any(line.startswith(cron) for line in lines.splitlines())
 
 
 # push 검사

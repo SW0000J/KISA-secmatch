@@ -80,7 +80,7 @@ case $HOME in
   *) die "$EXIT_CONFIG" 'HOME must be an absolute path.' ;;
 esac
 # 경로를 ssh 설정과 sftp 명령 파일에 따옴표로 넣는다.
-case $HOME in *'"'* | *'\'* | *"$newline"*)
+case $HOME in *\"* | *\\* | *"$newline"*)
   die "$EXIT_CONFIG" 'HOME contains a quote, backslash, or line break.' ;;
 esac
 config=$HOME/.config/kisa-secmatch
