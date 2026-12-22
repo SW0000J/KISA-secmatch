@@ -28,12 +28,18 @@ function Invoke-Tool([string[]]$Arguments) {
     return $output
 }
 
+# Windows PowerShell 5.1 stops on a program's stderr while ErrorActionPreference is Stop,
+# before the exit code can be read. Run programs with Continue here.
+function Invoke-Capture([string]$File, [string[]]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    $output = & $File @Arguments 2>&1 | ForEach-Object { "$_" }
+    return [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($output -join "`n") }
+}
+
 function Invoke-Script([string]$Path, [string[]]$Arguments = @()) {
-    $output = & powershell -NoProfile -ExecutionPolicy Bypass -File $Path @Arguments 2>&1
-    $code = $LASTEXITCODE
-    $text = ($output | ForEach-Object { "$_" }) -join "`n"
-    Write-Output $text | Out-Host
-    return [pscustomobject]@{ Code = $code; Text = $text }
+    $result = Invoke-Capture 'powershell' (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Path) + $Arguments)
+    Write-Output $result.Text | Out-Host
+    return $result
 }
 
 Write-Output '--- control node'
@@ -137,9 +143,9 @@ foreach ($command in @(
         'rename kisa-sec-inventory.tsv ../moved'
     )) {
     [IO.File]::WriteAllText("$Work\batch", "$command`n")
-    $output = & (Join-Path $OpenSsh 'sftp.exe') -F "$Work\ssh_config" -b "$Work\batch" kisa-control 2>&1
-    $text = ($output | ForEach-Object { "$_" }) -join ' '
-    $denied = ($LASTEXITCODE -ne 0) -or ($text -match 'Permission denied|Failure|not permitted|denied')
+    $result = Invoke-Capture (Join-Path $OpenSsh 'sftp.exe') @('-F', "$Work\ssh_config", '-b', "$Work\batch", 'kisa-control')
+    $text = $result.Text -replace "`n", ' '
+    $denied = ($result.Code -ne 0) -or ($text -match 'Permission denied|Failure|not permitted|denied')
     Assert-True $denied "refused: $command ($text)"
 }
 Set-Location $Root
@@ -147,10 +153,10 @@ Assert-True (Test-Path -LiteralPath $File) 'the result is still there'
 Assert-True (-not (Test-Path -LiteralPath (Join-Path $Base "$Account\x"))) 'nothing was written outside the inbox'
 Assert-True (-not (Test-Path -LiteralPath (Join-Path $env:ProgramData 'ssh\x'))) 'nothing was written outside the chroot'
 Assert-True ((@(Get-ChildItem -LiteralPath $Inbox -Force)).Count -eq 1) 'nothing else was written in the inbox'
-$shell = & (Join-Path $OpenSsh 'ssh.exe') -F "$Work\ssh_config" kisa-control 'echo shell-ran' 2>&1
-Assert-True (-not (($shell | Out-String) -match 'shell-ran')) 'no shell commands'
-$password = & (Join-Path $OpenSsh 'ssh.exe') -F "$Work\ssh_config" -o PreferredAuthentications=password -o IdentitiesOnly=no kisa-control 'echo x' 2>&1
-Assert-True (($password | Out-String) -match 'Permission denied') 'no password logins'
+$shell = Invoke-Capture (Join-Path $OpenSsh 'ssh.exe') @('-F', "$Work\ssh_config", 'kisa-control', 'echo shell-ran')
+Assert-True (-not ($shell.Text -match 'shell-ran')) 'no shell commands'
+$password = Invoke-Capture (Join-Path $OpenSsh 'ssh.exe') @('-F', "$Work\ssh_config", '-o', 'PreferredAuthentications=password', '-o', 'IdentitiesOnly=no', 'kisa-control', 'echo x')
+Assert-True ($password.Text -match 'Permission denied') 'no password logins'
 
 Write-Output '--- scheduled task'
 Remove-Item -LiteralPath (Join-Path $Installed 'last_sent') -Force
