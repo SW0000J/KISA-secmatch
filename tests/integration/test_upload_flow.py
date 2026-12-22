@@ -438,6 +438,25 @@ def test_status_and_cron_install_and_uninstall(lab: Lab) -> None:
     )
 
 
+def test_other_kisa_account_is_not_taken_over(lab: Lab) -> None:
+    control = lab.name("ubuntu")
+    root(
+        control,
+        "useradd -m -s /bin/sh kisa-admin && echo kisa-admin:Secret-1 | chpasswd",
+    )
+    before = root(control, "getent shadow kisa-admin")
+    key = " ".join(lab.lines["u2404"].split()[2:4])
+    for script in (
+        scripts.add_script(parse_list(f"admin 10.9.9.9 {key}")),
+        scripts.remove_script(["admin"]),
+    ):
+        result = docker("exec", "-i", control, "sh", "-s", input=script, check=False)
+        assert result.returncode != 0 and "not made by kisa-secmatch" in result.stderr
+    assert root(control, "getent shadow kisa-admin") == before
+    found = root(control, "ls /etc/ssh/kisa-upload")
+    assert "kisa-admin" not in found
+
+
 def test_remove_script_archives_folder(lab: Lab) -> None:
     control = lab.name("ubuntu")
     root(control, scripts.remove_script(["u2204"]))

@@ -15,6 +15,7 @@ import re
 import stat
 import struct
 import sys
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -48,6 +49,10 @@ HOST_KEY_TYPES = (
 )
 _ED25519_SIZE = 32
 _MAX_KEY = 1000
+# 이보다 넓은 대역은 받지 않는다. 키가 새면 그 대역 어디서나 쓸 수 있게 된다.
+_WIDEST = {4: 16, 6: 48}
+# 파일 이름에서 지우는 글자: 제어, 방향 바꿈, 짝 없는 서로게이트, 사용자 정의, 미할당
+_HIDDEN = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
 _KST = timezone(timedelta(hours=9), "KST")
 
 
@@ -66,19 +71,30 @@ def check_name(text: str) -> str:
 
 
 def check_address(text: str) -> str:
-    """VM의 주소(IP 하나 또는 대역)를 검사해 표준 모양으로 돌려준다."""
+    """VM의 주소(IP 하나 또는 대역)를 검사해 표준 모양으로 돌려준다.
+
+    주소는 공개키 파일의 from=""과 관리자가 실행할 스크립트에 들어간다. IPv6의 %
+    뒤(scope id)에는 아무 글자나 올 수 있어 따옴표나 *를 넣을 수 있으므로 받지 않는다.
+    """
+    if not re.fullmatch(r"[0-9A-Fa-f:./]{2,49}", text):
+        raise UploadError(f"IP 주소가 아닙니다: {text[:50]!r}")
     try:
         if "/" in text:
             network = ipaddress.ip_network(text, strict=True)
-            if network.prefixlen == 0:
-                raise ValueError
-            return str(network)
-        address = ipaddress.ip_address(text)
+        else:
+            network = ipaddress.ip_network(text)
     except ValueError as error:
         raise UploadError(f"IP 주소가 아닙니다: {text[:50]!r}") from error
-    if address.is_unspecified:
+    if network.network_address.is_unspecified:
         raise UploadError(f"쓸 수 없는 주소입니다: {text}")
-    return str(address)
+    if network.prefixlen < _WIDEST[network.version]:
+        raise UploadError(
+            f"대역이 너무 넓습니다: {text} (IPv4는 /{_WIDEST[4]}, IPv6는 "
+            f"/{_WIDEST[6]}까지)"
+        )
+    if network.num_addresses == 1:
+        return str(network.network_address)
+    return str(network)
 
 
 def probe_address(address: str) -> str:
@@ -286,6 +302,19 @@ def _read_file(name: str, path: Path, extra: tuple[str, ...]) -> Upload:
     return Upload(name, path, OK, "", uploaded, len(data), text, extra)
 
 
+def safe_name(text: str, limit: int = 40) -> str:
+    """VM이 정한 파일 이름을 보여 줄 수 있게 바꾼다.
+
+    Linux는 UTF-8이 아닌 파일 이름을 짝 없는 서로게이트로 돌려주어, 그대로 결과
+    화면에 쓰면 점검 전체가 멈춘다.
+    """
+    text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    kept = "".join(
+        "?" if unicodedata.category(char) in _HIDDEN else char for char in text
+    )
+    return kept if len(kept) <= limit else kept[: limit - 1] + "…"
+
+
 def local_time(moment: datetime) -> str:
     """한국 시각으로 보여 준다."""
     return moment.astimezone(_KST).strftime("%Y-%m-%d %H:%M")
@@ -300,7 +329,7 @@ def notes(upload: Upload, now: datetime) -> tuple[str, ...]:
             f"{local_time(upload.uploaded)}"
         )
     if upload.extra:
-        names = ", ".join(item[:40] for item in upload.extra[:3])
+        names = ", ".join(safe_name(item) for item in upload.extra[:3])
         found.append(f"업로드 폴더에 예상하지 않은 파일 {len(upload.extra)}개: {names}")
     return tuple(found)
 

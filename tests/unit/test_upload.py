@@ -20,11 +20,13 @@ from kisa_secmatch.cli import main
 from kisa_secmatch.inventory import parse_inventory
 from kisa_secmatch.models import Coverage
 from kisa_secmatch.notify import changes as notify_changes
+from kisa_secmatch.notify import config
 from kisa_secmatch.scan import Result
 from kisa_secmatch.upload import (
     FILE,
     MAX_SIZE,
     Machine,
+    Upload,
     UploadError,
     check_address,
     check_key,
@@ -32,6 +34,7 @@ from kisa_secmatch.upload import (
     find_uploads,
     linux,
     load,
+    notes,
     parse_list,
     windows,
 )
@@ -77,6 +80,8 @@ def test_bad_vm_names_are_refused(name: str) -> None:
         ("10.1.2.3", "10.1.2.3"),
         ("10.1.2.0/24", "10.1.2.0/24"),
         ("2001:DB8::1", "2001:db8::1"),
+        ("10.1.0.0/16", "10.1.0.0/16"),
+        ("10.1.2.3/32", "10.1.2.3"),
     ],
 )
 def test_addresses_are_normalized(text: str, expected: str) -> None:
@@ -85,7 +90,21 @@ def test_addresses_are_normalized(text: str, expected: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["web01", "0.0.0.0", "0.0.0.0/0", "10.1.2.3/24", '10.1.2.3" x', "::"],  # noqa: S104
+    [
+        "web01",
+        "0.0.0.0",  # noqa: S104
+        "0.0.0.0/0",
+        "0.0.0.0/1",
+        "10.0.0.0/8",
+        "2001:db8::/32",
+        "10.1.2.3/24",
+        '10.1.2.3" x',
+        "::",
+        # scope id에는 아무 글자나 올 수 있어 from=""과 스크립트에 끼어든다.
+        "fe80::1%,*",
+        "fe80::2%'$(calc)'",
+        "fe80::1%eth0",
+    ],
 )
 def test_bad_addresses_are_refused(text: str) -> None:
     with pytest.raises(UploadError):
@@ -170,6 +189,20 @@ def test_linux_scripts_quote_values_and_check_sshd() -> None:
     assert "remove web01" in removed and "$BASE/removed" in removed
 
 
+def test_linux_key_is_written_after_sshd_check_and_others_are_kept() -> None:
+    added = linux.add_script(MACHINES)
+    # 확인에 실패하면 공개키가 없어 로그인할 수 없다.
+    assert added.index('effective=$("$SSHD" -T -C') < added.index('mv -f "$temporary"')
+    assert 'ours "$user"' in added and "grep -q '^kisa-secmatch upload '" in added
+    assert 'ours "$user"' in linux.remove_script(["web01"])
+
+
+def test_generated_scripts_carry_private_marker() -> None:
+    scripts = [linux.server_script("checker"), linux.add_script(MACHINES)]
+    for script in [*scripts, *windows_scripts()]:
+        assert config.MARKER in script
+
+
 def test_linux_scripts_parse_in_sh(tmp_path: Path) -> None:
     sh = shutil.which("sh")
     if sh is None or sys.platform == "win32":
@@ -201,6 +234,9 @@ def test_windows_scripts_are_ascii_and_use_sids() -> None:
     assert f"Add-Machine 'web01' '10.1.2.3' '{KEY}'" in added
     assert "$OperatorSid = Get-Sid 'PC\\kim'" in added
     assert "S-1-5-32-544" in added and "Administrators:" not in added
+    assert "Assert-Ours $account" in added
+    assert "Invoke-Program $Sshd" in windows_scripts()[0]
+    assert windows._quote("it's") == "'it''s'"
     assert "ChrootDirectory C:/ProgramData/kisa-upload/%u" in windows_scripts()[0]
 
 
@@ -341,6 +377,15 @@ def test_uploads_are_read_with_vm_names(tmp_path: Path) -> None:
     assert reasons["bad01"].startswith("형식 오류")
     assert set(reasons) == {"none01", "big01", "bad01"}
     assert [item.name for item in pending] == ["new01"]
+
+
+def test_odd_file_names_do_not_stop_the_check() -> None:
+    # Linux는 UTF-8이 아닌 이름을 짝 없는 서로게이트로 돌려준다.
+    odd = ("bad\udcffname\u202e.sh",)
+    found = Upload("web01", Path("x"), "ok", "", NOW, 1, "", odd)
+    (note,) = notes(found, NOW)
+    note.encode("utf-8")
+    assert "bad\ufffdname?.sh" in note
 
 
 def test_missing_upload_folder_is_error(tmp_path: Path) -> None:

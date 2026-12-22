@@ -151,6 +151,8 @@ function Read-SendConfig {
 function Get-SshConfig($Settings) {
     $slash = $Folder.Replace('\', '/')
     $type = (Read-Text (Join-Path $Folder 'known_hosts')).Split(' ')[1]
+    # ssh-rsa means SHA-1 signatures, which new servers refuse. Accept SHA-2 for RSA keys.
+    if ($type -eq 'ssh-rsa') { $type = 'rsa-sha2-512,rsa-sha2-256' }
     $lines = @(
         "Host $Alias",
         "  HostName $($Settings.host)",
@@ -211,7 +213,8 @@ function Invoke-Send([bool]$Scheduled) {
         if ($korean.Hour -lt $StartHour) { exit 0 }
         if ((Read-Text (Join-Path $Folder 'last_sent')) -eq $today) { exit 0 }
         $next = Read-Text (Join-Path $Folder 'next_try')
-        if ($next -match '^[0-9]{1,12}$' -and $epoch -lt [long]$next) { exit 0 }
+        # A far time set while the clock was ahead must not stop sending for long.
+        if ($next -match '^[0-9]{1,12}$' -and $epoch -lt [long]$next -and [long]$next -le $epoch + $RetryLater) { exit 0 }
     }
     $collector = Join-Path $PSScriptRoot 'kisa-sec-collect.ps1'
     if (-not (Test-Path -LiteralPath $collector)) { Exit-Failed $ExitConfig $epoch $RetryLater 'kisa-sec-collect.ps1 is missing next to this script' }

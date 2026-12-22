@@ -45,12 +45,13 @@ if ($service -and $service.Status -eq 'Running') {
     $before = [IO.File]::ReadAllText($sshdConfig)
     $result = Invoke-Script "$Work\server.ps1"
     Assert-True ($result.Code -eq 0) 'server script runs with an sshd already in use'
-    Assert-True ($result.Text -match 'already running') 'it warns that global settings were left alone'
+    Assert-True ($result.Text -match 'already set up') 'it warns that global settings were left alone'
     $config = [IO.File]::ReadAllText($sshdConfig)
     Assert-True ($config -notmatch '(?m)^AllowGroups') 'an sshd already in use keeps its global settings'
     Assert-True ($config.Contains(($before -replace '\s+$', ''))) 'the existing settings are kept'
-    # Stop it to check the case where kisa-secmatch turns sshd on.
+    # Make it look never enabled to check the case where kisa-secmatch turns sshd on.
     Stop-Service -Name sshd
+    Set-Service -Name sshd -StartupType Disabled
 }
 $result = Invoke-Script "$Work\server.ps1"
 Assert-True ($result.Code -eq 0) 'server script runs'

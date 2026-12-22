@@ -188,10 +188,10 @@ VM과 PC가 매일 수집 결과를 관제 노드에 SFTP로 올립니다. 관�
 
 ```shell
 # 1) 관제 노드 준비 (처음 한 번). 스크립트를 저장해 내용을 확인한 뒤 관리자 권한으로 실행
-uv run kisa-secmatch upload server -o server.sh
-sudo sh server.sh
-# Windows 관제 노드: upload server -o server.ps1 → 관리자 PowerShell에서
-# powershell -NoProfile -ExecutionPolicy Bypass -File server.ps1
+uv run kisa-secmatch upload server -o data/server.sh
+sudo sh data/server.sh
+# Windows 관제 노드: upload server -o data\server.ps1 → 관리자 PowerShell에서
+# powershell -NoProfile -ExecutionPolicy Bypass -File data\server.ps1
 
 # 2) VM에서 실행할 명령 보기 (모든 VM에서 같음)
 uv run kisa-secmatch upload hostkey --host 관제노드IP
@@ -214,8 +214,8 @@ web01 10.1.2.3 ssh-ed25519 AAAA...
 4) 출력된 줄을 관제 노드의 목록 파일(예: `data/vms.txt`, 형식은 [vms.example.txt](shared/examples/vms.example.txt))에 모아 등록합니다. VM이 늘면 한 줄을 더하고 다시 실행합니다. 이미 있는 계정은 키, 주소, 권한만 다시 맞춥니다.
 
 ```shell
-uv run kisa-secmatch upload add --list data/vms.txt -o add.sh
-sudo sh add.sh
+uv run kisa-secmatch upload add --list data/vms.txt -o data/add.sh
+sudo sh data/add.sh
 uv run kisa-secmatch upload list      # VM마다 마지막 업로드 시각, 크기, 컴퓨터 이름, 문제
 ```
 
@@ -270,15 +270,17 @@ uv run kisa-secmatch --uploads /srv/kisa-upload --notify --no-open
 | 폴더 | `/srv/kisa-upload/kisa-이름/in` | `C:\ProgramData\kisa-upload\kisa-이름\in` |
 | 공개키 | `/etc/ssh/kisa-upload/kisa-이름` (`restrict,from="IP"`) | `C:\ProgramData\ssh\kisa-upload\kisa-이름` |
 | sshd 설정 | `sshd_config.d/00-kisa-upload.conf`(Include가 없는 Rocky 8 등은 `sshd_config` 끝)의 `Match Group kisa-upload`. 적용 전에 `sshd -t`로 확인하고, 틀리면 되돌림 | OpenSSH 서버를 설치하고 `sshd_config` 끝에 같은 Match 블록을 둠 |
-| 그 밖 | 다른 설정 때문에 가둠이나 SFTP 전용이 빠지지 않았는지 등록할 때 계정마다 확인 | sshd를 이 용도로 새로 켰으면 업로드 계정만 로그인하게 하고(`AllowGroups`, 비밀번호 로그인 끔), 방화벽은 등록한 VM 주소만 받게 함. 이미 쓰던 sshd면 바꾸지 않고 알리기만 함 |
+| 그 밖 | 다른 설정 때문에 가둠이나 SFTP 전용이 빠지지 않았는지 등록할 때 계정마다 확인하고, 확인한 뒤에 공개키를 둠 | sshd를 이 용도로 새로 켰으면(설치되지 않았거나 한 번도 켜지 않은 상태) 업로드 계정만 로그인하게 하고(`AllowGroups`, 비밀번호 로그인 끔), 방화벽은 등록한 VM 주소만 받게 함. 이미 쓰던 sshd면 바꾸지 않고 알리기만 함. sshd가 새 설정을 거부하면 되돌림 |
 
 `upload remove 이름`은 계정과 공개키를 지우고, 올라온 파일은 `removed` 폴더로 옮깁니다. 계정 생성처럼 시스템을 바꾸는 일이라 모두 스크립트로 보여 주고, 실행은 관리자가 합니다.
 
 - VM에서 관제 노드로 TCP 22번 연결이 되어야 합니다. 관제 노드의 방화벽(Linux의 ufw, firewalld 등)은 직접 여세요.
 - 관제 노드가 보는 VM 주소가 VM의 IP와 다르면(NAT) 거부됩니다. 관제 노드의 sshd 기록에서 접속 주소를 확인해 목록의 주소를 고치세요. 여러 VM이 주소 하나를 함께 쓰면 대역(`10.1.2.0/24`)으로 적습니다.
-- 디스크를 채우는 것은 sshd 설정만으로 막지 못합니다. `/srv/kisa-upload`를 별도 파일시스템에 두기를 권합니다.
+- 디스크를 채우는 것은 sshd 설정만으로 막지 못합니다. `/srv/kisa-upload`를 별도 파일시스템에 두거나 업로드 계정에 디스크 할당량(quota)을 거세요. 루트 파일시스템에 있으면 준비 스크립트가 알립니다. Windows는 FSRM 할당량이나 별도 드라이브를 쓰세요.
+- 주소는 IP 하나나 대역만 받습니다. 대역은 IPv4 /16, IPv6 /48보다 넓을 수 없습니다. IPv6의 `%`(scope id)는 받지 않습니다.
+- 같은 이름의 계정(예: `kisa-admin`)이 이미 있고 이 도구가 만든 것이 아니면 등록과 삭제를 거부합니다.
 - Rocky 관제 노드의 SELinux에서 쓰기가 되는지는 컨테이너로 시험할 수 없어 확인하지 못했습니다.
-- 업로드 키(`upload_key`), VM 목록(`vms*.txt`), `known_hosts`는 저장소에 올라가지 않게 `.gitignore`와 pre-commit 검사가 막습니다. 예시 목록에는 문서용 주소(192.0.2.0/24 등)만 넣을 수 있습니다.
+- 업로드 키(`upload_key`), VM 목록(`vms*.txt`), `known_hosts`는 저장소에 올라가지 않게 `.gitignore`와 pre-commit 검사가 막습니다. 만든 스크립트에도 표식을 넣어 커밋을 막습니다. 예시 목록에는 문서용 주소(192.0.2.0/24 등)만 넣을 수 있습니다.
 
 ## 결과 읽는 법
 

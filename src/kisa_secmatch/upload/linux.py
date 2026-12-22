@@ -8,6 +8,7 @@
 import shlex
 from collections.abc import Sequence
 
+from kisa_secmatch.notify.config import MARKER
 from kisa_secmatch.upload import FILE, INBOX, LINUX_BASE, PREFIX, Machine, probe_address
 
 KEYS = "/etc/ssh/kisa-upload"
@@ -93,6 +94,10 @@ getent group kisa-read >/dev/null || groupadd --system kisa-read
 {join}
 # OpenSSH는 가둘 폴더의 모든 단계가 root 소유이고 다른 사용자가 쓸 수 없기를 요구한다.
 install -d -o root -g root -m 0755 "$BASE" "$KEYS"
+# sshd는 올리는 크기를 제한하지 못한다. VM 하나가 루트 파일시스템을 채우지 못하게 한다.
+if [ "$(stat -c %d "$BASE")" = "$(stat -c %d /)" ]; then
+  echo "Note: $BASE is on the root filesystem. Put it on its own filesystem or set disk quotas for the upload accounts." >&2
+fi
 
 CONFIG=/etc/ssh/sshd_config
 DROPIN={DROPIN}
@@ -155,14 +160,16 @@ if ! getent group kisa-upload >/dev/null || ! getent group kisa-read >/dev/null 
   exit 1
 fi
 NOLOGIN=$(command -v nologin || echo /usr/sbin/nologin)
-
+{_OURS}
 add() {{
   name=$1
   address=$2
   key=$3
   probe=$4
   user={PREFIX}$name
-  if ! getent passwd "$user" >/dev/null; then
+  if getent passwd "$user" >/dev/null; then
+    ours "$user"
+  else
     useradd --system --gid kisa-upload --no-create-home --home-dir /nonexistent \\
       --shell "$NOLOGIN" --comment "kisa-secmatch upload $name" "$user"
   fi
@@ -173,11 +180,8 @@ add() {{
   install -d -o root -g root -m 0755 "$BASE/$user"
   # 새 파일의 그룹이 kisa-read가 되게 setgid를 둔다.
   install -d -o "$user" -g kisa-read -m 2750 "$BASE/$user/{INBOX}"
-  temporary=$(mktemp "$KEYS/.$user.XXXXXX")
-  printf 'restrict,from="%s" %s kisa-secmatch %s\\n' "$address" "$key" "$name" >"$temporary"
-  chmod 0644 "$temporary"
-  mv -f "$temporary" "$KEYS/$user"
-  # 다른 설정 때문에 가둠이나 SFTP 전용이 빠지지 않았는지 확인한다.
+  # 다른 설정 때문에 가둠이나 SFTP 전용이 빠지지 않았는지 확인한다. 확인한 뒤에
+  # 공개키를 두므로, 확인에 실패하면 이 계정으로는 로그인할 수 없다.
   effective=$("$SSHD" -T -C "user=$user,host=$probe,addr=$probe")
   for expected in "chrootdirectory $BASE/%u" "authorizedkeysfile $KEYS/%u" 'forcecommand internal-sftp'; do
     if ! printf '%s\\n' "$effective" | grep -qF -- "$expected"; then
@@ -189,6 +193,10 @@ add() {{
     echo "Check that AllowUsers/AllowGroups/DenyUsers/DenyGroups let $user log in:" >&2
     printf '%s\\n' "$effective" | grep -E '^(allowusers|allowgroups|denyusers|denygroups) ' >&2
   fi
+  temporary=$(mktemp "$KEYS/.$user.XXXXXX")
+  printf 'restrict,from="%s" %s kisa-secmatch %s\\n' "$address" "$key" "$name" >"$temporary"
+  chmod 0644 "$temporary"
+  mv -f "$temporary" "$KEYS/$user"
   echo "Registered $name ($address)"
 }}
 
@@ -202,13 +210,16 @@ def remove_script(names: Sequence[str]) -> str:
     """업로드 계정 삭제. 폴더는 지우지 않고 보관 폴더로 옮긴다."""
     calls = "\n".join(f"remove {name}" for name in names)
     return f"""{_HEAD.replace("#!/bin/sh", _banner(f"업로드 계정 삭제: {', '.join(names)}"), 1)}
+{_OURS}
 remove() {{
   user={PREFIX}$1
-  rm -f "$KEYS/$user"
   if getent passwd "$user" >/dev/null; then
+    ours "$user"
+    rm -f "$KEYS/$user"
     pkill -KILL -u "$user" 2>/dev/null || true
     userdel "$user"
   fi
+  rm -f "$KEYS/$user"
   # 점검은 kisa-로 시작하는 폴더만 보므로 removed 아래로 옮기면 더는 점검하지 않는다.
   if [ -d "$BASE/$user" ]; then
     install -d -o root -g root -m 0700 "$BASE/removed"
@@ -223,8 +234,22 @@ remove() {{
 """
 
 
+_OURS = """
+# 이 도구가 만든 계정만 다룬다. 같은 이름의 다른 계정(kisa-admin 등)을 바꾸거나 지우지
+# 않는다. VM 이름은 VM이 정해 보내는 값이다.
+ours() {
+  if [ "$(id -gn "$1")" != kisa-upload ] ||
+    ! getent passwd "$1" | cut -d: -f5 | grep -q '^kisa-secmatch upload '; then
+    echo "$1 exists but was not made by kisa-secmatch. Use another VM name." >&2
+    exit 1
+  fi
+}
+"""
+
+
 def _banner(title: str) -> str:
     return f"""#!/bin/sh
 # kisa-secmatch: {title} (Linux 관제 노드)
+# VM 이름과 내부 주소가 들어 있으니 저장소에 올리지 마세요 ({MARKER})
 # 내용을 확인한 뒤 관리자 권한으로 실행하세요: sudo sh 이파일
 # VM이 올린 파일: {LINUX_BASE}/{PREFIX}이름/{INBOX}/{FILE}"""

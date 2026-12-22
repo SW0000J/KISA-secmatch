@@ -144,6 +144,14 @@ read_conf() {
   esac
 }
 
+# ssh-rsa는 SHA-1 서명이라 최신 서버가 거부한다. RSA 키는 SHA-2 서명으로 받는다.
+host_key_algorithms() {
+  case $(cut -d ' ' -f 2 "$config/known_hosts") in
+    ssh-rsa) echo rsa-sha2-512,rsa-sha2-256 ;;
+    *) cut -d ' ' -f 2 "$config/known_hosts" ;;
+  esac
+}
+
 ssh_config() {
   cat <<EOF
 Host $ALIAS
@@ -161,7 +169,7 @@ Host $ALIAS
   UserKnownHostsFile "$config/known_hosts"
   GlobalKnownHostsFile "$config/known_hosts"
   HostKeyAlias $ALIAS
-  HostKeyAlgorithms $(cut -d ' ' -f 2 "$config/known_hosts")
+  HostKeyAlgorithms $(host_key_algorithms)
   CheckHostIP no
   UpdateHostKeys no
   ForwardAgent no
@@ -235,6 +243,8 @@ run() {
     next=0
     if [ -f "$state/next_try" ]; then next=$(cat "$state/next_try"); fi
     fits '[0-9]{1,12}' "$next" || next=0
+    # 시계가 앞서 있던 동안 정한 먼 시각 때문에 오래 멈추지 않게 한다.
+    [ "$next" -le $((now + RETRY_LATER)) ] || next=0
     [ "$now" -ge "$next" ] || exit 0
   fi
   [ -f "$collector" ] || failed "$EXIT_CONFIG" "$RETRY_LATER" "kisa-sec-collect.sh is missing next to this script"

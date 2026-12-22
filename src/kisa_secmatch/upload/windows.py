@@ -10,6 +10,7 @@ sshd면 관리자의 설정을 바꾸지 않고 알리기만 한다.
 
 from collections.abc import Sequence
 
+from kisa_secmatch.notify.config import MARKER
 from kisa_secmatch.upload import INBOX, PREFIX, WINDOWS_BASE, Machine
 from kisa_secmatch.upload.linux import REQUESTS
 
@@ -42,9 +43,25 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     throw 'Run this in PowerShell as administrator.'
 }}
 
+# Windows PowerShell 5.1 stops on any stderr line of a program while ErrorActionPreference
+# is Stop, before the exit code can be checked. Run programs with Continue here.
+function Invoke-Program([string]$File, [string[]]$Arguments) {{
+    $ErrorActionPreference = 'Continue'
+    $output = & $File @Arguments 2>&1 | ForEach-Object {{ "$_" }}
+    return [pscustomobject]@{{ Code = $LASTEXITCODE; Text = ($output -join ' ') }}
+}}
+
 function Invoke-Icacls([string[]]$Arguments) {{
-    $output = & icacls.exe @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) {{ throw "icacls failed: $($Arguments -join ' '): $output" }}
+    $result = Invoke-Program 'icacls.exe' $Arguments
+    if ($result.Code -ne 0) {{ throw "icacls failed: $($Arguments -join ' '): $($result.Text)" }}
+}}
+
+# Only accounts made by kisa-secmatch. A VM name comes from the VM, and must not take
+# over or remove another account such as kisa-admin.
+function Assert-Ours($Account) {{
+    if ($Account.Description -notlike 'kisa-secmatch upload *') {{
+        throw "$($Account.Name) exists but was not made by kisa-secmatch. Use another VM name."
+    }}
 }}
 
 function Get-Sid([string]$Account) {{
@@ -75,22 +92,28 @@ function Update-Firewall {{
 
 def _banner(title: str) -> str:
     return f"""# kisa-secmatch: {title} (Windows control node)
+# It has VM names and internal addresses: do not commit it ({MARKER}).
 # Review it, then run in PowerShell as administrator:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File THIS_FILE
 """
 
 
+def _quote(text: str) -> str:
+    """PowerShell의 작은따옴표 문자열. 넣는 값은 모두 검사한 것이지만 그래도 감싼다."""
+    return "'" + text.replace("'", "''") + "'"
+
+
 def _operator(operator: str) -> str:
-    # 확인한 계정 이름이라 작은따옴표가 없지만, 그래도 PowerShell 규칙대로 감싼다.
-    quoted = operator.replace("'", "''")
-    return f"$OperatorSid = Get-Sid '{quoted}'\n"
+    return f"$OperatorSid = Get-Sid {_quote(operator)}\n"
 
 
 def server_script(operator: str) -> str:
     """관제 노드 준비: OpenSSH 서버, 그룹, 폴더, sshd 설정. 처음 한 번 실행한다."""
     return f"""{_banner("prepare the control node (once; safe to run again)")}{_HEAD}{_operator(operator)}
+# Limit global settings only when kisa-secmatch turns sshd on: it was not installed, or it
+# was installed but never enabled (Windows Server 2025 ships it disabled).
 $service = Get-Service -Name sshd -ErrorAction SilentlyContinue
-$wasRunning = ($null -ne $service) -and ($service.Status -eq 'Running')
+$fresh = (-not (Test-Path -LiteralPath $Sshd)) -or ($null -eq $service) -or (($service.StartType -eq 'Disabled') -and ($service.Status -ne 'Running'))
 if (-not (Test-Path -LiteralPath $Sshd)) {{
     $capability = Get-WindowsCapability -Online | Where-Object {{ $_.Name -like 'OpenSSH.Server*' }} | Select-Object -First 1
     if (-not $capability) {{ throw 'OpenSSH Server is not available on this Windows.' }}
@@ -104,6 +127,9 @@ if (-not (Get-LocalGroup -Name 'kisa-upload' -ErrorAction SilentlyContinue)) {{
     New-LocalGroup -Name 'kisa-upload' -Description 'kisa-secmatch upload accounts' | Out-Null
 }}
 New-Item -ItemType Directory -Force -Path $Base, $Keys | Out-Null
+# A user who made the folder first would stay its owner and could give rights back.
+Invoke-Icacls @($Base, '/setowner', "*${{AdminsSid}}", '/T', '/C')
+Invoke-Icacls @($Keys, '/setowner', "*${{AdminsSid}}", '/T', '/C')
 # ProgramData lets every user create files in new folders. Replace the inherited rights.
 Invoke-Icacls @($Base, '/inheritance:r', '/grant:r', "*${{SystemSid}}:(OI)(CI)F", "*${{AdminsSid}}:(OI)(CI)F", "*${{OperatorSid}}:(RX)")
 Invoke-Icacls @($Keys, '/inheritance:r', '/grant:r', "*${{SystemSid}}:(OI)(CI)F", "*${{AdminsSid}}:(OI)(CI)F")
@@ -112,22 +138,22 @@ $original = [IO.File]::ReadAllText($Config)
 $hadGlobal = $original -match '(?m)^# kisa-secmatch global begin'
 $text = [regex]::Replace($original, '(?ms)^# kisa-secmatch (global )?begin\\r?\\n.*?^# kisa-secmatch (global )?end\\r?\\n?', '')
 $text = $text.TrimEnd() + "`r`n"
-if ($hadGlobal -or -not $wasRunning) {{
+if ($hadGlobal -or $fresh) {{
     # Settings before the first Match line apply to every account.
     $global = "# kisa-secmatch global begin`r`n{GLOBAL.replace(chr(10), "`r`n")}`r`n# kisa-secmatch global end`r`n"
     $first = [regex]::Match($text, '(?mi)^[ \\t]*Match[ \\t]')
     if ($first.Success) {{ $text = $text.Insert($first.Index, $global) }} else {{ $text += $global }}
 }}
 else {{
-    Write-Warning 'sshd was already running, so its global settings and firewall were left as they are. Make sure password logins and other accounts are limited as you intend.'
+    Write-Warning 'sshd was already set up on this computer, so its global settings and firewall were left as they are. Make sure password logins and the allowed addresses are limited as you intend.'
 }}
 $text += "# kisa-secmatch begin`r`n{MATCH.replace(chr(10), "`r`n")}`r`n# kisa-secmatch end`r`n"
 $utf8 = New-Object Text.UTF8Encoding $false
 [IO.File]::WriteAllText($Config, $text, $utf8)
-$check = & $Sshd -t 2>&1
-if ($LASTEXITCODE -ne 0) {{
+$check = Invoke-Program $Sshd @('-t')
+if ($check.Code -ne 0) {{
     [IO.File]::WriteAllText($Config, $original, $utf8)
-    throw "sshd rejected the new settings, so they were restored: $check"
+    throw "sshd rejected the new settings, so they were restored: $($check.Text)"
 }}
 Restart-Service -Name sshd
 Update-Firewall
@@ -139,7 +165,8 @@ Write-Output 'Next: kisa-secmatch upload hostkey --host THIS_NODE_IP'
 def add_script(machines: Sequence[Machine], operator: str) -> str:
     """업로드 계정 등록. 이미 있는 계정은 키, 주소, 권한만 다시 맞춘다."""
     calls = "\n".join(
-        f"Add-Machine '{m.name}' '{m.address}' '{m.key}'" for m in machines
+        f"Add-Machine {_quote(m.name)} {_quote(m.address)} {_quote(m.key)}"
+        for m in machines
     )
     names = ", ".join(machine.name for machine in machines)
     return f"""{_banner(f"register upload accounts: {names}")}{_HEAD}{_operator(operator)}
@@ -159,7 +186,8 @@ function New-RandomPassword {{
 function Add-Machine([string]$Name, [string]$Address, [string]$Key) {{
     $user = "{PREFIX}$Name"
     $account = Get-LocalUser -Name $user -ErrorAction SilentlyContinue
-    if (-not $account) {{
+    if ($account) {{ Assert-Ours $account }}
+    else {{
         $password = ConvertTo-SecureString (New-RandomPassword) -AsPlainText -Force
         $account = New-LocalUser -Name $user -Password $password -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires -Description "kisa-secmatch upload $Name"
     }}
@@ -188,12 +216,13 @@ Write-Output 'Check: kisa-secmatch upload list'
 
 def remove_script(names: Sequence[str]) -> str:
     """업로드 계정 삭제. 폴더는 지우지 않고 보관 폴더로 옮긴다."""
-    calls = "\n".join(f"Remove-Machine '{name}'" for name in names)
+    calls = "\n".join(f"Remove-Machine {_quote(name)}" for name in names)
     return f"""{_banner(f"remove upload accounts: {', '.join(names)}")}{_HEAD}
 function Remove-Machine([string]$Name) {{
     $user = "{PREFIX}$Name"
-    Remove-Item -LiteralPath (Join-Path $Keys $user) -Force -ErrorAction SilentlyContinue
     $account = Get-LocalUser -Name $user -ErrorAction SilentlyContinue
+    if ($account) {{ Assert-Ours $account }}
+    Remove-Item -LiteralPath (Join-Path $Keys $user) -Force -ErrorAction SilentlyContinue
     if ($account) {{
         $sid = $account.SID.Value
         Remove-LocalUser -Name $user
