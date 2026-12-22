@@ -10,6 +10,7 @@ from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid
 from pathlib import Path
 
+from kisa_secmatch.marker import MARKER
 from kisa_secmatch.models import Finding, Verdict
 from kisa_secmatch.notify.changes import (
     CHECK,
@@ -21,7 +22,7 @@ from kisa_secmatch.notify.changes import (
     HostView,
     Key,
 )
-from kisa_secmatch.notify.config import MARKER, Settings
+from kisa_secmatch.notify.config import Settings
 from kisa_secmatch.report import group, update_steps
 
 _KST = timezone(timedelta(hours=9), "KST")

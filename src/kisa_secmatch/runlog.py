@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TextIO
 
-from kisa_secmatch.notify.config import MARKER
+from kisa_secmatch.marker import MARKER
 
 LOGS = "logs"
 KEEP = timedelta(days=30)

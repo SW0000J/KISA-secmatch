@@ -8,7 +8,7 @@
 import shlex
 from collections.abc import Sequence
 
-from kisa_secmatch.notify.config import MARKER
+from kisa_secmatch.marker import MARKER
 from kisa_secmatch.upload import FILE, INBOX, LINUX_BASE, PREFIX, Machine, probe_address
 
 KEYS = "/etc/ssh/kisa-upload"

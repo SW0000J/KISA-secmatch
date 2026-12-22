@@ -13,6 +13,8 @@ import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from kisa_secmatch.marker import MARKER
+
 CONFIG = "notify.toml"
 # 비밀번호는 설정 파일에 두지 않고 이 환경 변수나 이 파일에서만 읽는다.
 LOGIN_ENV = "KISA_SECMATCH_SMTP_PASSWORD"
@@ -26,9 +28,6 @@ _MAX_PASSWORD = 1024
 _PLACEHOLDER = "CHANGE-ME"
 # 설정 파일에 넣으면 안 되는 이름
 _SECRET_KEYS = {"password", "pass", "passwd", "pwd", "secret", "token"}
-# 이 도구가 만든 알림 파일의 표식. pre-commit이 이 글자가 든 파일을 막는다. 소스에
-# 그대로 적으면 소스도 막히므로 나눠 적는다.
-MARKER = "kisa-secmatch" + "-private"
 _MAX_ADDRESS = 254
 _REPLACE_ATTEMPTS = 5
 # 오래된 메일 서버는 이름 부분의 %, !, @를 다른 서버로 넘기는 표시로 읽어, 허용

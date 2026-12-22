@@ -200,7 +200,7 @@ def test_log_write_failure_does_not_stop_run(
 
 
 def test_log_header_carries_private_marker(tmp_path: Path) -> None:
-    from kisa_secmatch.notify.config import MARKER
+    from kisa_secmatch.marker import MARKER
 
     with runlog.run_log(tmp_path, []) as log:
         pass

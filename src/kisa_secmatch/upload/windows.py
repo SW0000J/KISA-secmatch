@@ -10,7 +10,7 @@ sshd면 관리자의 설정을 바꾸지 않고 알리기만 한다.
 
 from collections.abc import Sequence
 
-from kisa_secmatch.notify.config import MARKER
+from kisa_secmatch.marker import MARKER
 from kisa_secmatch.upload import INBOX, PREFIX, WINDOWS_BASE, Machine
 from kisa_secmatch.upload.linux import REQUESTS
 
