@@ -273,7 +273,7 @@ uv run kisa-secmatch --uploads /srv/kisa-upload --notify --no-open
 | sshd 설정 | `sshd_config.d/00-kisa-upload.conf`(Include가 없는 Rocky 8 등은 `sshd_config` 끝)의 `Match Group kisa-upload`. 적용 전에 `sshd -t`로 확인하고, 틀리면 되돌림 | OpenSSH 서버를 설치하고 `sshd_config` 끝에 같은 Match 블록을 둠 |
 | 그 밖 | 다른 설정 때문에 가둠이나 SFTP 전용이 빠지지 않았는지 등록할 때 계정마다 확인하고, 확인한 뒤에 공개키를 둠 | sshd를 이 용도로 새로 켰으면(설치되지 않았거나 한 번도 켜지 않은 상태) 업로드 계정만 로그인하게 하고(`AllowGroups`, 비밀번호 로그인 끔), 방화벽은 등록한 VM 주소만 받게 함. 이미 쓰던 sshd면 바꾸지 않고 알리기만 함. sshd가 새 설정을 거부하면 되돌림 |
 
-`upload remove 이름`은 계정과 공개키를 지우고, 올라온 파일은 `removed` 폴더로 옮깁니다. 계정 생성처럼 시스템을 바꾸는 일이라 모두 스크립트로 보여 주고, 실행은 관리자가 합니다.
+`upload remove 이름`은 계정과 공개키를 지우고, 올라온 파일은 `removed` 폴더로 옮깁니다. Windows는 방금 SSH로 접속한 계정의 사용자 프로필을 sshd가 잡고 있으면 프로필 폴더(`C:\Users\kisa-이름`)가 남을 수 있습니다. 다른 SSH 접속이 끊기지 않게 sshd를 재시작하지 않고 알리기만 하므로, 나중에 시스템 속성의 사용자 프로필에서 지우세요. 계정 생성처럼 시스템을 바꾸는 일이라 모두 스크립트로 보여 주고, 실행은 관리자가 합니다.
 
 - VM에서 관제 노드로 TCP 22번 연결이 되어야 합니다. 관제 노드의 방화벽(Linux의 ufw, firewalld 등)은 직접 여세요.
 - 관제 노드가 보는 VM 주소가 VM의 IP와 다르면(NAT) 거부됩니다. 관제 노드의 sshd 기록에서 접속 주소를 확인해 목록의 주소를 고치세요. 여러 VM이 주소 하나를 함께 쓰면 대역(`10.1.2.0/24`)으로 적습니다.
