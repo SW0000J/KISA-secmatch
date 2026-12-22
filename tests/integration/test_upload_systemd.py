@@ -145,13 +145,16 @@ def boot(lab: Lab, role: str) -> None:
         check = "pgrep -x sshd >/dev/null && pgrep -x crond >/dev/null && echo running"
     else:
         check = "systemctl is-system-running"
-    for _ in range(60):
+    # 장치를 기다리는 유닛은 90초 뒤에 포기하므로 그보다 길게 기다린다.
+    deadline = time.monotonic() + 180
+    while True:
         state = docker("exec", container, "sh", "-c", check, check=False).stdout.strip()
         if state in ("running", "degraded"):
             break
+        if time.monotonic() > deadline:
+            jobs = docker("exec", container, "systemctl", "list-jobs", check=False)
+            raise AssertionError(f"{role}: 뜨지 않음: {state}\n{jobs.stdout}")
         time.sleep(1)
-    else:
-        raise AssertionError(f"{role}: 뜨지 않음: {state}")
     start = "" if role in CRON_ONLY else (
         "systemctl start ssh.socket 2>/dev/null || systemctl start ssh 2>/dev/null"
         " || systemctl start sshd"
