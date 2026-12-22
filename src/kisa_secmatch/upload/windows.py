@@ -225,7 +225,13 @@ function Remove-Machine([string]$Name) {{
     if ($account) {{
         $sid = $account.SID.Value
         Remove-LocalUser -Name $user
-        Get-CimInstance -ClassName Win32_UserProfile | Where-Object {{ $_.SID -eq $sid }} | Remove-CimInstance
+        # Windows may still hold the profile of a recent login. It is only tidying up.
+        try {{
+            Get-CimInstance -ClassName Win32_UserProfile | Where-Object {{ $_.SID -eq $sid }} | Remove-CimInstance -ErrorAction Stop
+        }}
+        catch {{
+            Write-Warning "Could not remove the Windows profile of $user now (in use). Remove it later in System Properties > User Profiles."
+        }}
     }}
     # The check reads only folders whose names start with kisa-.
     $folder = Join-Path $Base $user
