@@ -51,6 +51,14 @@ $Operator = "$env:COMPUTERNAME\$OperatorName"
 $OperatorDir = 'C:\kisa-operator'
 New-Item -ItemType Directory -Force -Path $OperatorDir | Out-Null
 & icacls.exe $OperatorDir /grant "${Operator}:(OI)(CI)M" | Out-Null
+# A new ordinary account may not log on as a batch job, which Task Scheduler needs.
+$operatorSid = (Get-LocalUser -Name $OperatorName).SID.Value
+& secedit.exe /export /cfg "$OperatorDir\rights.inf" /areas USER_RIGHTS | Out-Null
+$rights = [IO.File]::ReadAllText("$OperatorDir\rights.inf")
+if ($rights -match '(?m)^SeBatchLogonRight = .*$') { $rights = $rights -replace '(?m)^(SeBatchLogonRight = .*?)\s*$', "`$1,*$operatorSid" }
+else { $rights = $rights -replace '(?m)^\[Privilege Rights\]\s*$', "[Privilege Rights]`r`nSeBatchLogonRight = *$operatorSid" }
+[IO.File]::WriteAllText("$OperatorDir\rights.inf", $rights, [Text.Encoding]::Unicode)
+& secedit.exe /configure /db "$OperatorDir\rights.sdb" /cfg "$OperatorDir\rights.inf" /areas USER_RIGHTS | Out-Null
 
 # Runs a script as the operator through Task Scheduler and returns what it wrote.
 function Invoke-AsOperator([string]$Body) {
@@ -63,8 +71,9 @@ function Invoke-AsOperator([string]$Body) {
     Start-ScheduledTask -TaskName 'kisa-operator-check'
     for ($i = 0; $i -lt 60 -and -not (Test-Path -LiteralPath $out); $i++) { Start-Sleep -Seconds 2 }
     Start-Sleep -Seconds 2
+    $info = Get-ScheduledTaskInfo -TaskName 'kisa-operator-check'
     Unregister-ScheduledTask -TaskName 'kisa-operator-check' -Confirm:$false
-    if (-not (Test-Path -LiteralPath $out)) { throw 'the operator task wrote nothing' }
+    if (-not (Test-Path -LiteralPath $out)) { throw "the operator task wrote nothing (result 0x$('{0:X}' -f $info.LastTaskResult), last run $($info.LastRunTime))" }
     return [IO.File]::ReadAllText($out)
 }
 
