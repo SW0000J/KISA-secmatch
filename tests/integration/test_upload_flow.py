@@ -9,12 +9,13 @@ import os
 import subprocess
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from test_linux_collector import DEB, RPM
+from test_linux_collector import DEB, OTHER_RPM, RPM
 
 from kisa_secmatch.inventory import LinuxInfo
 from kisa_secmatch.upload import HOST_KEY_TYPES, Machine, check_key, parse_list
@@ -32,7 +33,21 @@ APT = (
     "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "
     "--no-install-recommends {} >/dev/null && rm -rf /var/lib/apt/lists/*"
 )
+# Debian 11은 지원이 끝나 보안 업데이트 파일이 archive.debian.org로 옮겨 갔다(원래
+# 주소에는 목록만 남음). 이미지의 라이브러리가 보안 업데이트 판이라 그대로 쓴다.
+APT11 = (
+    "sed -i 's|http://deb.debian.org/debian-security|http://archive.debian.org/debian-security|' "
+    "/etc/apt/sources.list && " + APT
+)
 DNF = "dnf install -y -q {} >/dev/null && dnf clean all >/dev/null"
+# CentOS 7은 지원이 끝나 저장소가 vault.centos.org로 옮겨 갔다. 패키지 서명은 그대로
+# 확인한다.
+YUM7 = (
+    "sed -i -e 's|^mirrorlist=|#mirrorlist=|' "
+    "-e 's|^#baseurl=http://mirror.centos.org|baseurl=https://vault.centos.org|' "
+    "/etc/yum.repos.d/CentOS-*.repo && yum install -y -q {} >/dev/null "
+    "&& yum clean all >/dev/null"
+)
 # 관제 노드: Include가 있는 Ubuntu와 Debian, 없는 Rocky 8
 CONTROLS = {
     "ubuntu": (DEB["ubuntu 24.04"], APT.format("openssh-server openssh-client")),
@@ -50,6 +65,14 @@ VMS = {
     "d13": (DEB["debian 13"], APT.format("openssh-client")),
     "r8": (RPM["rocky 8"], DNF.format("openssh-clients iproute")),
     "r9": (RPM["rocky 9"], DNF.format("openssh-clients iproute")),
+    "u2004": (DEB["ubuntu 20.04"], APT.format("openssh-client iproute2")),
+    "d11": (DEB["debian 11"], APT11.format("openssh-client iproute2")),
+    "r10": (RPM["rocky 10"], DNF.format("openssh-clients iproute")),
+    "a9": (OTHER_RPM["almalinux 9"], DNF.format("openssh-clients iproute")),
+    "o9": (OTHER_RPM["ol 9"], DNF.format("openssh-clients iproute")),
+    "s9": (OTHER_RPM["centos 9"], DNF.format("openssh-clients iproute")),
+    # OpenSSH 7.4. crontab은 cron 시험에 쓴다.
+    "c7": (OTHER_RPM["centos 7"], YUM7.format("openssh-clients iproute cronie")),
 }
 
 
@@ -179,9 +202,20 @@ def lab() -> Iterator[Lab]:
     try:
         docker("network", "create", "--internal", found.network)
         control = prepare_control(found, "ubuntu")
-        for name, (image, install) in VMS.items():
-            extra = " && useradd -m -s /bin/sh sender"
-            tag = found.build(name, image, install, extra)
+        extra = " && useradd -m -s /bin/sh sender"
+        # 이미지를 만드는 시간이 대부분이라 동시에 만든다.
+        with ThreadPoolExecutor(4) as pool:
+            tags = dict(
+                zip(
+                    VMS,
+                    pool.map(
+                        lambda item: found.build(item[0], *item[1], extra),
+                        VMS.items(),
+                    ),
+                    strict=True,
+                )
+            )
+        for name, tag in tags.items():
             found.start(name, tag, "sleep", "infinity")
         for name in VMS:
             # d12는 컴퓨터 이름 대신 --name으로 정한다.
@@ -232,7 +266,7 @@ def test_every_vm_uploads_and_checker_reads(lab: Lab, tmp_path: Path) -> None:
     assert set(systems) == set(accounts)
     assert all(isinstance(system, LinuxInfo) for system in systems.values())
     assert {system.id for system in systems.values() if isinstance(system, LinuxInfo)} == {
-        "ubuntu", "debian", "rocky"
+        "ubuntu", "debian", "rocky", "almalinux", "ol", "centos"
     }  # fmt: skip
 
 
@@ -360,44 +394,50 @@ def attempts(lab: Lab, name: str) -> int:
     return int(root(lab.name(name), f"wc -l <{STATE}/send.log").strip())
 
 
-def test_schedule_sends_once_a_day_and_retries(lab: Lab) -> None:
-    vm, control = lab.name("u2404"), lab.name("ubuntu")
+# 실패 종류는 ssh의 오류 문구로 가른다. 오래된 OpenSSH(CentOS 7의 7.4)로도 본다.
+@pytest.mark.parametrize("name", ["u2404", "c7"])
+def test_schedule_sends_once_a_day_and_retries(lab: Lab, name: str) -> None:
+    vm, control = lab.name(name), lab.name("ubuntu")
     root(vm, f"rm -f {STATE}/last_sent {STATE}/next_try")
-    count = attempts(lab, "u2404")
+    count = attempts(lab, name)
     # 08:00 전에는 보내지 않는다.
     assert sender(vm, SEND, kst("2030-01-01 07:50")).returncode == 0
-    assert attempts(lab, "u2404") == count
+    assert attempts(lab, name) == count
     assert sender(vm, SEND, kst("2030-01-01 08:01")).returncode == 0
     assert root(vm, f"cat {STATE}/last_sent").strip() == "2030-01-01"
     # 그날은 다시 보내지 않는다.
     assert sender(vm, SEND, kst("2030-01-01 08:11")).returncode == 0
-    assert attempts(lab, "u2404") == count + 1
+    assert attempts(lab, name) == count + 1
 
     # 연결하지 못하면 10분 뒤 다시 보낸다.
     conf = "/home/sender/.config/kisa-secmatch/send.conf"
     root(vm, f"sed -i 's/^port=.*/port=2/' {conf}")
     failed = sender(vm, SEND, kst("2030-01-02 08:01"))
     assert failed.returncode == 4, failed.stderr
+    assert root(vm, f"tail -n 1 {STATE}/send.log").startswith(
+        "2030-01-02T08:01:00+09:00 failed (4): "
+    )
     assert sender(vm, SEND, kst("2030-01-02 08:06")).returncode == 0
-    assert attempts(lab, "u2404") == count + 2
+    assert attempts(lab, name) == count + 2
     root(vm, f"sed -i 's/^port=.*/port=22/' {conf}")
     assert sender(vm, SEND, kst("2030-01-02 08:11")).returncode == 0
     assert root(vm, f"cat {STATE}/last_sent").strip() == "2030-01-02"
 
     # 등록이 빠지면(인증 실패) 1시간 뒤 다시 보내고, 고치면 저절로 올라간다.
     keys = "/etc/ssh/kisa-upload"
-    root(control, f"mv {keys}/kisa-u2404 /root/kisa-u2404.key")
+    root(control, f"mv {keys}/kisa-{name} /root/kisa-{name}.key")
     refused = sender(vm, SEND, kst("2030-01-03 08:01"))
     assert refused.returncode == 5 and "not registered" in refused.stderr
     assert sender(vm, SEND, kst("2030-01-03 08:31")).returncode == 0
-    assert attempts(lab, "u2404") == count + 4
-    root(control, f"mv /root/kisa-u2404.key {keys}/kisa-u2404")
+    assert attempts(lab, name) == count + 4
+    root(control, f"mv /root/kisa-{name}.key {keys}/kisa-{name}")
     assert sender(vm, SEND, kst("2030-01-03 09:01")).returncode == 0
     assert root(vm, f"cat {STATE}/last_sent").strip() == "2030-01-03"
 
 
-def test_wrong_host_key_is_refused(lab: Lab) -> None:
-    vm = lab.name("r9")
+@pytest.mark.parametrize("name", ["r9", "c7"])
+def test_wrong_host_key_is_refused(lab: Lab, name: str) -> None:
+    vm = lab.name(name)
     known = "/home/sender/.config/kisa-secmatch/known_hosts"
     script = f"""
 cp {known} /tmp/known.bak
@@ -436,6 +476,55 @@ def test_status_and_cron_install_and_uninstall(lab: Lab) -> None:
         )
         == 0
     )
+
+
+# 실제 systemctl은 그대로 두고 버전만 알린다. 사용자 세션의 systemd와 linger는 되는
+# 것처럼 해서, 버전 규칙 때문에 cron을 고르는지 본다.
+FAKE_SYSTEMD = r"""
+mv /usr/bin/systemctl /usr/bin/systemctl.real
+cat >/usr/bin/systemctl <<'EOF'
+#!/bin/sh
+case "$*" in
+  "--user show-environment") exit 0 ;;
+  --user*) echo "unexpected: systemctl $*" >&2; exit 1 ;;
+esac
+exec /usr/bin/systemctl.real "$@"
+EOF
+mv /usr/bin/loginctl /usr/bin/loginctl.real
+printf '#!/bin/sh\necho Linger=yes\n' >/usr/bin/loginctl
+chmod 755 /usr/bin/systemctl /usr/bin/loginctl
+"""
+REAL_SYSTEMD = """
+mv -f /usr/bin/systemctl.real /usr/bin/systemctl
+mv -f /usr/bin/loginctl.real /usr/bin/loginctl
+"""
+
+
+def test_old_systemd_uses_cron(lab: Lab) -> None:
+    """CentOS 7(systemd 219)은 타이머 대신 cron을 쓰고, 타이머를 고르면 거부한다."""
+    vm = lab.name("c7")
+    setup = (
+        f"sh /kisa/kisa-sec-send.sh --setup {lab.control_ip['ubuntu']} "
+        f"--host-key '{lab.host_key['ubuntu']}'"
+    )
+    root(vm, FAKE_SYSTEMD)
+    try:
+        assert sender(vm, "systemctl --version").stdout.splitlines()[0] == "systemd 219"
+        chosen = sender(vm, setup)
+        assert chosen.returncode == 0, chosen.stderr
+        assert "Schedule: cron" in chosen.stdout
+        assert sender(vm, "crontab -l").stdout.count("# kisa-sec-send") == 1
+        refused = sender(vm, f"{setup} --schedule systemd")
+        assert refused.returncode == 2
+        assert "systemd 219 is too old for the timer" in refused.stderr
+        units = "/home/sender/.config/systemd"
+        assert root(vm, f"test -e {units} && echo left || echo none").strip() == "none"
+        # 직접 돌리겠다고 하면 앞서 넣은 cron 줄을 지운다.
+        none = sender(vm, f"{setup} --schedule none")
+        assert none.returncode == 0 and "Schedule: none" in none.stdout
+        assert "kisa-sec-send" not in sender(vm, "crontab -l 2>&1").stdout
+    finally:
+        root(vm, REAL_SYSTEMD)
 
 
 def test_other_kisa_account_is_not_taken_over(lab: Lab) -> None:

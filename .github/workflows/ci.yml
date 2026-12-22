@@ -111,28 +111,43 @@ jobs:
           KISA_SEC_SYSTEMD: "1"
 
   upload-systemd:
-    name: 전달 시험 (systemd)
+    name: 전달 시험 (systemd, ${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      # 배포판이 많아 묶음마다 따로 돌린다. 묶음은 test_upload_systemd.py의 GROUPS.
+      matrix:
+        include:
+          - { name: "Ubuntu·Debian", group: debian }
+          - { name: Rocky, group: rocky }
+          - { name: "AlmaLinux·Oracle·CentOS", group: other }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      # systemd가 도는 컨테이너(Rocky 8·9, Ubuntu 22.04·24.04, Debian 12)에서 일반
-      # 계정으로 설정한 뒤 타이머와 cron이 스스로 보내는지 본다.
+      # systemd가 도는 컨테이너에서 일반 계정으로 설정한 뒤 타이머와 cron이 스스로
+      # 보내는지 본다. CentOS 7은 systemd 없이 cron만 본다.
       - run: uv run --locked pytest tests/integration/test_upload_systemd.py
         env:
           KISA_SEC_UPLOAD: "1"
+          KISA_SEC_SYSTEMD_GROUP: ${{ matrix.group }}
 
   upload-windows:
-    name: 전달 시험 (Windows)
-    runs-on: windows-latest
+    name: 전달 시험 (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows Server 2025, os: windows-2025 }
+          - { name: Windows Server 2022, os: windows-2022 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

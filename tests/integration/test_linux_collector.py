@@ -19,8 +19,10 @@ pytestmark = pytest.mark.skipif(
 SCRIPTS = Path(__file__).resolve().parents[2] / "collector/linux"
 # 이미지가 바뀌어 결과가 달라지지 않게 내용의 해시로 고정한다.
 DEB = {
+    "ubuntu 20.04": "ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214",
     "ubuntu 22.04": "ubuntu:22.04@sha256:a0b716734eb8e9685ff19798fd8a66c14d38b58ecc58a297e15adf5e10af012d",
     "ubuntu 24.04": "ubuntu:24.04@sha256:71ce974fca8456629225ce15108a7d8907a5a24da3afc1d45936d043dbf0d8eb",
+    "debian 11": "debian:11@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9",
     "debian 12": "debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75",
     "debian 13": "debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2",
 }
@@ -35,6 +37,10 @@ OTHER_RPM = {
     "almalinux 9": "almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047",
     "ol 9": "oraclelinux:9@sha256:0b039116701ac3103adcbb51a7489da51ed9f3e8f4ae4c66f65e9c6a3aa6994d",
     "amzn 2023": "amazonlinux:2023@sha256:12e746b09180b77a55e59eff415133b76363a3353088c934bba86094cf96d8fb",
+    # CentOS 7은 지원이 끝나 기본 저장소가 없다. 수집에는 저장소가 필요 없다.
+    "centos 7": "centos:7@sha256:be65f488b7764ad3638f236b7b515b3678369a5124c47b8d32916d6487418ea4",
+    # CentOS Stream 9
+    "centos 9": "quay.io/centos/centos:stream9@sha256:b33c02027732769fe042ef2c4b9ae7ba3f60bd9c04cc4bc0bae4ab99b25c9da9",
 }
 COLLECT = "sh /collector/kisa-sec-collect.sh /tmp/result.tsv && cat /tmp/result.tsv"
 # 설치 파일과 저장소를 직접 만들어 외부 저장소의 패키지를 설치한다.
@@ -95,11 +101,12 @@ def test_deb_packages_match_dpkg(name: str) -> None:
     assert inventory.warnings == ()
 
 
-@pytest.mark.parametrize("name", RPM)
+@pytest.mark.parametrize("name", [*RPM, *OTHER_RPM])
 def test_rpm_packages_match_rpm(name: str) -> None:
-    inventory = collect_as_user(RPM[name])
+    image = (RPM | OTHER_RPM)[name]
+    inventory = collect_as_user(image)
     query = r"rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE} %{SOURCERPM}\n'"
-    lines = run(RPM[name], query).splitlines()
+    lines = run(image, query).splitlines()
     expected = {line for line in lines if not line.startswith("gpg-pubkey ")}
     found = {
         f"{p.name} {p.version.partition(':')[2]} {p.source}" for p in inventory.packages
@@ -108,10 +115,11 @@ def test_rpm_packages_match_rpm(name: str) -> None:
     assert isinstance(inventory.system, LinuxInfo)
     version = inventory.system.version.partition(".")[0]
     assert f"{inventory.system.id} {version}" == name
-    # Rocky 8과 9 이후는 같은 곳에서 만들었지만 적는 이름이 다르다.
-    vendor = "Rocky" if version == "8" else "Rocky Enterprise Software Foundation"
-    assert {p.vendor for p in inventory.packages} == {vendor}
     assert inventory.warnings == ()
+    if name in RPM:
+        # Rocky 8과 9 이후는 같은 곳에서 만들었지만 적는 이름이 다르다.
+        vendor = "Rocky" if version == "8" else "Rocky Enterprise Software Foundation"
+        assert {p.vendor for p in inventory.packages} == {vendor}
 
 
 @pytest.mark.parametrize("name", DEB)
