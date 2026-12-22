@@ -39,7 +39,12 @@ APT11 = (
     "sed -i 's|http://deb.debian.org/debian-security|http://archive.debian.org/debian-security|' "
     "/etc/apt/sources.list && " + APT
 )
-DNF = "dnf install -y -q {} >/dev/null && dnf clean all >/dev/null"
+# 느린 미러에 걸리면 이미지 만들기가 15분을 넘긴다. 초당 100KB가 안 되는 미러는 15초
+# 만에 포기하고 다른 미러로 넘어간다.
+DNF = (
+    "dnf install -y -q --setopt=minrate=100k --setopt=timeout=15 --setopt=retries=10 "
+    "{} >/dev/null && dnf clean all >/dev/null"
+)
 # CentOS 7은 지원이 끝나 저장소가 vault.centos.org로 옮겨 갔다. 패키지 서명은 그대로
 # 확인한다.
 YUM7 = (
