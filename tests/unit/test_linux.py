@@ -25,7 +25,7 @@ from kisa_secmatch.judge.linux import (
     to_findings,
     to_sbom,
 )
-from kisa_secmatch.judge.linux_packages import Source, Target, select
+from kisa_secmatch.judge.linux_packages import Source, Target, select, support_ended
 from kisa_secmatch.judge.package_versions import compare_deb, compare_rpm, highest
 from kisa_secmatch.models import Finding, Notice, Verdict
 from kisa_secmatch.report import Step, group, render
@@ -697,6 +697,62 @@ def test_ended_distribution_is_reported(tmp_path: Path) -> None:
     grype = FakeGrype()
     grype.alerts = [{"alerts": [{"type": "distro-eol"}]}]
     assert scan(tmp_path, grype, deb("bash"), KERNEL).coverage.errors
+
+
+CENTOS7 = LinuxInfo("centos", "7", "", "x86_64", "CentOS Linux 7 (Core)")
+
+
+@pytest.mark.parametrize(
+    ("system", "today", "expected"),
+    [
+        (CENTOS7, date(2024, 6, 30), None),
+        (CENTOS7, date(2024, 7, 1), date(2024, 6, 30)),
+        (
+            LinuxInfo("centos", "7.9", "", "x86_64", ""),
+            date(2026, 1, 1),
+            date(2024, 6, 30),
+        ),
+        (
+            LinuxInfo("centos", "8", "", "x86_64", ""),
+            date(2026, 1, 1),
+            date(2024, 5, 31),
+        ),
+        # CentOS Stream 9는 2027-05-31까지다.
+        (STREAM, date(2026, 12, 16), None),
+        (STREAM, date(2027, 6, 1), date(2027, 5, 31)),
+        # Grype가 알려 주는 배포판과 모르는 배포판은 여기서 판단하지 않는다.
+        (UBUNTU, date(2040, 1, 1), None),
+        (ROCKY, date(2040, 1, 1), None),
+        (LinuxInfo("rhel", "7", "", "x86_64", ""), date(2026, 1, 1), None),
+    ],
+)
+def test_support_end_of_distributions_grype_does_not_report(
+    system: LinuxInfo, today: date, expected: date | None
+) -> None:
+    assert support_ended(system, today) == expected
+
+
+def test_ended_centos_is_reported_without_grype_alert(tmp_path: Path) -> None:
+    """Grype는 CentOS의 지원 종료를 알려 주지 않는다."""
+    package = rpm("bash", "0:4.2.46-35.el7_9", "bash-4.2.46-35.el7_9.src.rpm")
+    errors = scan(tmp_path, FakeGrype(), package, system=CENTOS7).coverage.errors
+    assert [error for error in errors if "지원이 끝난 배포판" in error] == [
+        "지원이 끝난 배포판입니다(2024-06-30에 무료 보안 업데이트 종료). 새 취약점의 "
+        "수정이 나오지 않으므로 지원 중인 버전으로 옮기세요."
+    ]
+    # 지원 중인 CentOS Stream 9에는 나오지 않는다.
+    stream = scan(tmp_path, FakeGrype(), package, system=STREAM).coverage.errors
+    assert not any("지원이 끝난 배포판" in error for error in stream)
+
+
+def test_ended_centos_is_reported_once_and_when_grype_fails(tmp_path: Path) -> None:
+    package = rpm("bash", "0:4.2.46-35.el7_9", "bash-4.2.46-35.el7_9.src.rpm")
+    grype = FakeGrype()
+    grype.alerts = [{"alerts": [{"type": "distro-eol"}]}]
+    errors = scan(tmp_path, grype, package, system=CENTOS7).coverage.errors
+    assert sum("지원이 끝난 배포판" in error for error in errors) == 1
+    failed = scan(tmp_path, None, package, system=CENTOS7).coverage.errors
+    assert sum("지원이 끝난 배포판" in error for error in failed) == 1
 
 
 def test_server_without_package_lists_is_reported(tmp_path: Path) -> None:
