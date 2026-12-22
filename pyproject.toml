@@ -39,6 +39,8 @@ mypy_path = "src"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers --strict-config"
+# 문자열의 잘못된 역슬래시는 경고만 나고 지나간다. 만든 스크립트가 바뀌므로 실패로 본다.
+filterwarnings = ["error::SyntaxWarning"]
 
 [tool.commitizen]
 name = "cz_conventional_commits"

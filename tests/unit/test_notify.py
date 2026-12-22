@@ -53,6 +53,11 @@ ROOT = Path(__file__).resolve().parents[2]
         "deploy/smtp.properties",
         "smtp.yml",
         "data/.kisa-secmatch.lock",
+        "data/vms.txt",
+        "vms-lab.txt",
+        "upload_key",
+        "upload_key.pub",
+        "known_hosts",
     ],
 )
 def test_notify_files_are_ignored(path: str) -> None:
@@ -78,6 +83,9 @@ def test_notify_files_are_ignored(path: str) -> None:
         "tests/unit/test_notify.py",
         "shared/examples/notify.example.toml",
         "shared/examples/smtp.secret.example",
+        "shared/examples/vms.example.txt",
+        "collector/linux/kisa-sec-send.sh",
+        "collector/windows/kisa-sec-send.ps1",
     ],
 )
 def test_source_files_are_not_ignored(path: str) -> None:
@@ -560,7 +568,7 @@ def test_old_list_and_unread_file_are_sent_once(tmp_path: Path) -> None:
     run(tmp_path, old, sender=sender, failed=broken, when=NOW + timedelta(days=1))
     (text,) = sender.bodies()
     assert "7일보다 오래된 수집 결과 (다시 수집하세요): web" in text
-    assert "읽지 못한 파일 db.tsv: 알 수 없는 행" in text
+    assert "읽지 못한 수집 결과 db.tsv: 알 수 없는 행" in text
     run(tmp_path, old, sender=sender, failed=broken, when=NOW + timedelta(days=2))
     assert not sender.messages
 
@@ -874,14 +882,14 @@ def test_lasting_problems_stay_in_every_mail(tmp_path: Path) -> None:
         sender=sender,
     )
     (first,) = sender.bodies()
-    assert "공통: 실제 악용 목록" in first and "읽지 못한 파일 db.tsv" in first
+    assert "공통: 실제 악용 목록" in first and "읽지 못한 수집 결과 db.tsv" in first
     later = NOW + notify_changes.HEARTBEAT
     host = checked("web", NODE, shared=(kev,), collected=later.isoformat())
     run(tmp_path, host, failed=broken, sender=sender, when=later)
     (weekly,) = sender.bodies()
     # 첫 메일에도 있던 문제라 새로 생긴 표시가 없다.
     assert f"공통: {kev}\n" in weekly
-    assert "읽지 못한 파일 db.tsv: 알 수 없는 행" in weekly
+    assert "읽지 못한 수집 결과 db.tsv: 알 수 없는 행" in weekly
     assert "이번에 점검하지 않은 서버 (수집 결과를 확인하세요): old" in weekly
 
 
@@ -1114,7 +1122,10 @@ def test_schedule_uses_absolute_paths(tmp_path: Path) -> None:
         assert "-StartWhenAvailable" in lines and "-Settings $settings" in lines
     else:
         assert "systemctl --user enable --now kisa-secmatch.timer" in lines
-        assert any(line.startswith("0 9 * * * ") for line in lines.splitlines())
+        # cron은 이 컴퓨터의 시간대로 한국 시각 09:00을 적는다(UTC면 0 0).
+        nine = command.local_nine()
+        cron = f"{nine.minute} {nine.hour} * * * "
+        assert any(line.startswith(cron) for line in lines.splitlines())
 
 
 # push 검사
@@ -1179,7 +1190,7 @@ def test_push_check_allows_only_clean_examples(
     monkeypatch.chdir(tmp_path)
     folder = tmp_path / "shared" / "examples"
     folder.mkdir(parents=True)
-    for name in ("notify.example.toml", "smtp.secret.example"):
+    for name in ("notify.example.toml", "smtp.secret.example", "vms.example.txt"):
         shutil.copy(ROOT / "shared" / "examples" / name, folder / name)
     git(tmp_path, "add", "-f", "shared")
     git(tmp_path, "commit", "-q", "-m", "a")
@@ -1191,3 +1202,12 @@ def test_push_check_allows_only_clean_examples(
     leaked = git(tmp_path, "rev-parse", "HEAD")
     (problem,) = check_private.problems(leaked)
     assert "smtp.secret.example" in problem and "CHANGE-ME" in problem
+    listed = folder / "vms.example.txt"
+    listed.write_text(
+        listed.read_text(encoding="utf-8").replace("192.0.2.11", "10.20.30.40"),
+        encoding="utf-8",
+    )
+    git(tmp_path, "add", "-f", "shared")
+    git(tmp_path, "commit", "-q", "-m", "c")
+    (problem,) = check_private.problems(git(tmp_path, "rev-parse", "HEAD"))
+    assert "vms.example.txt" in problem and "문서용" in problem

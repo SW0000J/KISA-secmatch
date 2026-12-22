@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from kisa_secmatch.batch import Checked, Failed, host_name
+from kisa_secmatch.batch import Checked, Failed, host_name, server_name
 from kisa_secmatch.inventory import LinuxInfo
 from kisa_secmatch.judge.package_versions import highest
 from kisa_secmatch.judge.windows import msrc_product_name
@@ -132,6 +132,9 @@ class Host:
     check: list[Group]
     collected: str
     stale: bool
+    # 관제 노드에 올라온 결과면 수집 결과 안의 컴퓨터 이름. VM이 써 넣는 값이다.
+    computer: str = ""
+    notes: tuple[str, ...] = ()
 
     @property
     def exploited(self) -> int:
@@ -169,16 +172,17 @@ def render(result: Result, now: datetime) -> str:
 
 
 def render_many(
-    checked: Sequence[Checked], failed: Sequence[Failed], now: datetime
+    checked: Sequence[Checked],
+    failed: Sequence[Failed],
+    now: datetime,
+    pending: Sequence[Failed] = (),
 ) -> str:
     """여러 대의 결과를 한 화면에 모은다. 맨 위에 서버별 요약을 둔다."""
     names: dict[str, list[str]] = {}
     for item in checked:
-        names.setdefault(host_name(item.result.inventory), []).append(item.source)
+        names.setdefault(server_name(item), []).append(item.source)
     hosts = [
-        _host(
-            number, item, now, unique=len(names[host_name(item.result.inventory)]) == 1
-        )
+        _host(number, item, now, unique=len(names[server_name(item)]) == 1)
         for number, item in enumerate(checked, 1)
     ]
     first = checked[0].result
@@ -188,6 +192,7 @@ def render_many(
         .render(
             hosts=hosts,
             failed=failed,
+            pending=pending,
             duplicates=[
                 (name, files) for name, files in names.items() if len(files) > 1
             ],
@@ -203,7 +208,7 @@ def render_many(
 
 def _host(number: int, item: Checked, now: datetime, *, unique: bool) -> Host:
     result = item.result
-    host = host_name(result.inventory)
+    host = server_name(item)
     system = result.inventory.system
     if isinstance(system, LinuxInfo):
         name = system.name or f"{system.id} {system.version}"
@@ -223,6 +228,8 @@ def _host(number: int, item: Checked, now: datetime, *, unique: bool) -> Host:
         check=group(result.findings, Verdict.CHECK),
         collected=_local(collected),
         stale=now - collected > timedelta(days=_STALE_DAYS),
+        computer=host_name(result.inventory) if item.server else "",
+        notes=item.notes,
     )
 
 

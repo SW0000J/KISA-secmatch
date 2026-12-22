@@ -1,0 +1,8 @@
+# kisa-secmatch upload add --list 로 등록할 VM 목록의 예시입니다. 실제 값이 아닙니다.
+# 한 줄에 VM 하나: 이름 주소 공개키종류 공개키값
+# VM에서 kisa-sec-send --setup이 출력한 줄을 그대로 모읍니다. 실제 목록에는 VM 이름과
+# 내부 IP가 있으므로 data/vms.txt처럼 저장소에 올라가지 않는 곳에 두세요.
+web01 192.0.2.11 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBERERERERERERERERERERERERERERERERERERERERER
+db01 192.0.2.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhIS
+# NAT 뒤에 있어 관제 노드가 VM마다 다른 주소를 보지 못하면 대역으로 적습니다.
+lab01 198.51.100.0/24 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMT

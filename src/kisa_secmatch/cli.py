@@ -12,10 +12,10 @@ from kisa_secmatch.batch import (
     Failed,
     Loaded,
     find_files,
-    host_name,
     load,
     read_inventory,
     scan_all,
+    server_name,
 )
 from kisa_secmatch.feeds.http import DAY, Fetcher
 from kisa_secmatch.feeds.kisa import KNVD_SAVED
@@ -38,6 +38,9 @@ from kisa_secmatch.report import group, render, render_many
 from kisa_secmatch.runlog import run_log
 from kisa_secmatch.scan import Result
 from kisa_secmatch.store import Store
+from kisa_secmatch.upload import UploadError
+from kisa_secmatch.upload import load as load_uploads
+from kisa_secmatch.upload.command import upload_main
 
 _EXIT_INVENTORY = 3
 _EXIT_GRYPE = 4
@@ -56,6 +59,8 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["notify"]:
         return notify_main(argv[1:])
+    if argv[:1] == ["upload"]:
+        return upload_main(argv[1:])
     args = _parser().parse_args(argv)
     data: Path = args.data.resolve()
     try:
@@ -100,7 +105,7 @@ def _run(args: argparse.Namespace, data: Path) -> int:
             return EXIT_NOTIFY
     try:
         return _scan(args, data)
-    except InventoryError as error:
+    except (InventoryError, UploadError) as error:
         code, reason = _EXIT_INVENTORY, str(error)
     except GrypeError as error:
         code, reason = _EXIT_GRYPE, str(error)
@@ -138,7 +143,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kisa-secmatch",
         description="KISA 보안공지에 나온 취약점이 이 PC에 있는지 확인합니다.",
-        epilog="알림 메일 설정: kisa-secmatch notify --help",
+        epilog=(
+            "알림 메일 설정: kisa-secmatch notify --help / "
+            "VM이 결과를 올리게 하는 설정: kisa-secmatch upload --help"
+        ),
     )
     parser.add_argument(
         "--inventory",
@@ -148,6 +156,15 @@ def _parser() -> argparse.ArgumentParser:
         help=(
             "이 PC 대신 이 수집 결과 파일을 점검 (Linux 서버의 결과도 가능). 파일을 "
             "여러 개 주거나, 폴더나 *.tsv 같은 패턴을 주면 모두 점검해 한 화면에 모음"
+        ),
+    )
+    parser.add_argument(
+        "--uploads",
+        type=Path,
+        metavar="폴더",
+        help=(
+            "VM이 관제 노드에 올린 결과를 모두 점검 (예: /srv/kisa-upload). 등록했는데 "
+            "결과가 없거나 오래된 VM도 알림. --inventory와 함께 쓸 수 있음"
         ),
     )
     parser.add_argument(
@@ -176,15 +193,18 @@ def _parser() -> argparse.ArgumentParser:
 def _scan(args: argparse.Namespace, data: Path) -> int:
     data.mkdir(parents=True, exist_ok=True)
     remove_leftover(data / "grype")
-    if args.inventory is None:
+    now = datetime.now(UTC)
+    if args.inventory is None and args.uploads is None:
         source = data / "kisa-sec-inventory.tsv"
         print("설치 목록 수집")
         collect(local_collector(Path(__file__).resolve().parents[2]), source)
         paths = [source]
     else:
-        paths = find_files(args.inventory)
-    single = len(paths) == 1
+        paths = find_files(args.inventory) if args.inventory else []
+    # 올라온 결과는 VM 이름과 업로드 상황을 보여 주므로 한 대여도 여러 대 화면을 쓴다.
+    single = len(paths) == 1 and args.uploads is None
     failed: list[Failed] = []
+    pending: list[Failed] = []
     if single:
         try:
             inventory = read_inventory(paths[0])
@@ -194,6 +214,10 @@ def _scan(args: argparse.Namespace, data: Path) -> int:
         loaded = [Loaded(paths[0], paths[0].name, inventory)]
     else:
         loaded, failed = load(paths)
+        if args.uploads is not None:
+            uploaded, broken, pending = load_uploads(args.uploads, now)
+            loaded += uploaded
+            failed += broken
         for item in failed:
             _say(f"주의: {item.name}: {item.reason}", error=True)
         if not loaded:
@@ -203,7 +227,6 @@ def _scan(args: argparse.Namespace, data: Path) -> int:
         _prepare_grype(data, install=args.install_grype, uses=linux) if linux else None
     )
 
-    now = datetime.now(UTC)
     try:
         store = Store(data / "feeds.db")
         try:
@@ -230,8 +253,8 @@ def _scan(args: argparse.Namespace, data: Path) -> int:
         write_private(output, render(checked[0].result, now).encode())
         _summary(checked[0].result)
     else:
-        write_private(output, render_many(checked, failed, now).encode())
-        _summary_many(checked, failed)
+        write_private(output, render_many(checked, failed, now, pending).encode())
+        _summary_many(checked, failed, pending)
     print(f"결과: {output}")
     notified = _notify(data, checked, failed, now, output) if args.notify else True
     if not args.no_open:
@@ -317,7 +340,9 @@ def _summary(result: Result) -> None:
         _say(f"주의: {error}")
 
 
-def _summary_many(checked: list[Checked], failed: list[Failed]) -> None:
+def _summary_many(
+    checked: list[Checked], failed: list[Failed], pending: list[Failed]
+) -> None:
     _say("\n서버별 결과")
     for item in checked:
         result = item.result
@@ -325,7 +350,7 @@ def _summary_many(checked: list[Checked], failed: list[Failed]) -> None:
         ready = [entry for entry in affected if not entry.waiting]
         check = group(result.findings, Verdict.CHECK)
         exploited = sum(entry.exploited for entry in [*affected, *check])
-        line = f"  {host_name(result.inventory)} ({item.source}): "
+        line = f"  {server_name(item)} ({item.source}): "
         if exploited:
             line += f"실제 악용 {exploited}건, "
         line += f"업데이트 필요 {len(ready)}개"
@@ -335,7 +360,13 @@ def _summary_many(checked: list[Checked], failed: list[Failed]) -> None:
         if result.coverage.errors:
             line += ", 빠진 자료 있음"
         _say(line)
+    for item in checked:
+        for note in item.notes:
+            _say(f"  주의: {server_name(item)}: {note}")
     if failed:
-        _say(f"읽지 못한 파일 {len(failed)}개")
+        _say(f"읽지 못한 수집 결과 {len(failed)}개")
         for entry in failed:
             _say(f"  {entry.name}: {entry.reason}")
+    if pending:
+        names = ", ".join(entry.name for entry in pending)
+        _say(f"아직 결과가 없는 서버 (등록한 지 하루 이내): {names}")

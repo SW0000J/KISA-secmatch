@@ -70,8 +70,13 @@ def subject(changes: Changes) -> str:
         return f"새로 업데이트가 필요한 취약점 {updates}건{extra}"
     if exploited:
         return f"새로 실제 악용이 확인된 취약점 {exploited}건"
-    if changes.troubled:
+    if changes.renamed:
+        # 업로드 키를 다른 컴퓨터에 옮겼을 수 있다.
+        return "업로드한 컴퓨터의 이름이 바뀜"
+    if changes.troubled and not changes.new_notes:
         return "점검에 빠진 자료가 있음"
+    if changes.troubled:
+        return "업로드에 확인할 것이 있음"
     if changes.moved:
         return "점검한 서버가 바뀜"
     others = changes.count(WAITING) + changes.count(CHECK)
@@ -109,6 +114,7 @@ def body(
     lines += _new_others(changes)
     lines += _gone(changes)
     lines += _troubles(changes, current)
+    lines += _uploads(changes, current)
     lines += _moves(changes, current)
     lines += _status(current)
     lines += [
@@ -235,7 +241,7 @@ def _gone(changes: Changes) -> list[str]:
 
 
 def _troubles(changes: Changes, current: Current) -> list[str]:
-    """지금 남아 있는 빠진 자료와 읽지 못한 파일. 새로 생긴 것에 표시한다.
+    """지금 남아 있는 빠진 자료와 읽지 못한 수집 결과. 새로 생긴 것에 표시한다.
 
     새로 생긴 것만 적으면, 같은 문제가 이어질 때 두 번째 메일부터 정상처럼 보인다.
     """
@@ -258,14 +264,29 @@ def _troubles(changes: Changes, current: Current) -> list[str]:
         lines.append(f"  {clean(text)} (서버: {listed}){mark}")
     new_failed = set(changes.new_failed)
     lines += [
-        f"  읽지 못한 파일 {clean(name)}: {clean(reason)}"
+        f"  읽지 못한 수집 결과 {clean(name)}: {clean(reason)}"
         f"{_NEW if name in new_failed else ''}"
         for name, reason in current.failed.items()
     ]
     if len(lines) > _MAX_PROBLEMS:
         lines = [*lines[:_MAX_PROBLEMS], f"  … 외 {len(lines) - _MAX_PROBLEMS}건"]
-    title = "■ 빠진 자료와 읽지 못한 파일 (해당 서버의 결과는 완전하지 않음)"
+    title = "■ 빠진 자료와 읽지 못한 수집 결과 (해당 서버의 결과는 완전하지 않음)"
     return ["", title, *lines] if lines else []
+
+
+def _uploads(changes: Changes, current: Current) -> list[str]:
+    """지금 남아 있는 업로드 문제. 새로 생긴 것에 표시한다."""
+    fresh = {
+        (name, text) for name, texts in changes.new_notes.items() for text in texts
+    }
+    lines = [
+        f"  {clean(name)}: {clean(text)}{_NEW if (name, text) in fresh else ''}"
+        for name, host in current.hosts.items()
+        for text in host.notes.values()
+    ]
+    if len(lines) > _MAX_PROBLEMS:
+        lines = [*lines[:_MAX_PROBLEMS], f"  … 외 {len(lines) - _MAX_PROBLEMS}건"]
+    return ["", "■ 업로드 상황", *lines] if lines else []
 
 
 def _moves(changes: Changes, current: Current) -> list[str]:
@@ -293,6 +314,13 @@ def _moves(changes: Changes, current: Current) -> list[str]:
         (
             "이름이 같은 서버 (오래된 파일을 지우세요)",
             [clean(name) for name in current.duplicates],
+        ),
+        (
+            "컴퓨터 이름이 바뀐 서버 (업로드 키를 다른 컴퓨터에 옮겼는지 확인하세요)",
+            [
+                f"{clean(name)} ({clean(before)} → {clean(after)})"
+                for name, before, after in changes.renamed
+            ],
         ),
     )
     lines = [f"  {label}: {', '.join(names)}" for label, names in groups if names]

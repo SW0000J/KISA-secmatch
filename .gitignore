@@ -36,9 +36,15 @@ smtp*.cfg
 *.eml
 .kisa-secmatch.lock
 *.tmp
+# 업로드 설정: VM 이름, 내부 IP, 업로드 키가 들어 있음
+upload_key
+upload_key.*
+vms*.txt
+known_hosts
 # 올려도 되는 예시. 커밋할 때와 push할 때 예시 값만 들어 있는지 검사한다.
 !/shared/examples/notify.example.toml
 !/shared/examples/smtp.secret.example
+!/shared/examples/vms.example.txt
 
 # 3. 수집 결과와 DB: 서버 이름, 설치 목록, 취약점이 들어 있음
 /data/
