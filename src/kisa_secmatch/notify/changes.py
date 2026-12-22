@@ -16,8 +16,9 @@ from typing import Any
 from kisa_secmatch.batch import Checked, Failed, host_name, server_name
 from kisa_secmatch.inventory import LinuxInfo, WindowsInfo
 from kisa_secmatch.judge.windows import msrc_product_name
+from kisa_secmatch.marker import MARKER
 from kisa_secmatch.models import Finding, Verdict
-from kisa_secmatch.notify.config import MARKER, NotifyError, write_private
+from kisa_secmatch.notify.config import NotifyError, write_private
 
 STATE = "notify-state.json"
 _VERSION = 1

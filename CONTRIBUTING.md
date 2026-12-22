@@ -36,6 +36,8 @@ uv run pytest
 
 ## 3. Python
 
+코드가 어떻게 나뉘어 있는지는 [ARCHITECTURE.md](ARCHITECTURE.md)에 있다. 모듈은 같은 단이나 아래 단만 가져온다. Python 파일을 더하거나 import를 바꾸면 그 문서의 층 표와 의존 목록도 고친다(`tests/unit/test_architecture.py`가 비교한다). **[자동]**
+
 ### 형식과 검사
 
 - 형식은 `ruff format`에 맡긴다. 한 줄은 88칸을 기준으로 한다. **[자동]**
