@@ -7,19 +7,24 @@
 ## 한눈에 보기
 
 ```text
- 보내는 쪽 (VM, PC)          관제 노드                        바깥
-+--------------------+ SFTP +---------------------------+
-| kisa-sec-send      | ---> | 업로드 폴더 (VM마다 계정) |
-|   10분마다 실행    |      |             |             |
-|   하루 한 번 보냄  |      |             v             |     KISA 공지, KNVD
-| kisa-sec-collect   |      | kisa-secmatch 점검        | <-- CVE 원본
-|   설치 목록 수집   |      |  읽기 -> 받기 -> 판정     |     Microsoft 자료
-+--------------------+      |  (자기 자신도 점검)       |     Grype 취약점 자료
-                            |             |             |
-                            |             v             |
-                            | report.html, 실행 기록    |
-                            | 새 취약점 알림 (--notify) | --> 메일 서버 (SMTP)
-                            +---------------------------+
+[보내는 쪽: VM, PC]
+  kisa-sec-send        10분마다 실행, 하루 한 번 보냄
+  kisa-sec-collect     설치 목록 수집 (send가 부름)
+        |
+        |  SFTP
+        v
+[관제 노드]
+  업로드 폴더          VM마다 계정 하나
+        |
+        v
+  kisa-secmatch 점검   읽기 -> 받기 -> 판정 (자기 자신도 점검)
+        ^
+        |  받기
+        +---- [바깥] KISA 공지, KNVD, CVE 원본, Microsoft 자료, Grype 자료
+        |
+        v
+  report.html          결과 화면, 실행 기록
+  알림 (--notify)  ---> [바깥] 메일 서버 (SMTP)
 ```
 
 보내는 쪽에는 Python이 없습니다. 셸 스크립트(Linux)와 PowerShell 스크립트(Windows)가 설치 목록을 [정해진 형식](shared/INVENTORY-FORMAT.md)의 파일로 만들어 올립니다. 판정은 모두 관제 노드의 Python 코드가 합니다.
