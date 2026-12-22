@@ -1,13 +1,16 @@
 """systemd가 실제로 도는 컨테이너에서 예약 실행이 스스로 도는지 확인한다.
 
 VM은 일반 계정으로 SSH 로그인해 설정하고, 로그아웃한 뒤에도 systemd 사용자 타이머와
-cron이 보내는 스크립트를 불러 결과를 올리는지 본다. 관제 노드는 systemd로 sshd에 새
-설정을 읽히는 경로와, notify schedule이 안내하는 09:00 타이머·cron이 경로를 그대로
-넘기는지 본다. 10분마다 도는 타이머를 기다리지 않도록, 실제 설정으로 다음 실행 시각을
-확인한 뒤 시험에서만 짧은 간격을 덧붙여 실제로 불리는 것을 본다.
+cron이 보내는 스크립트를 불러 결과를 올리는지 본다. CentOS 7의 systemd 219는 cgroup
+v2를 몰라 컨테이너에서 PID 1로 뜨지 못하므로, sshd와 crond만 띄워 cron 경로를 본다.
+관제 노드는 systemd로 sshd에 새 설정을 읽히는 경로와, notify schedule이 안내하는
+09:00 타이머·cron이 경로를 그대로 넘기는지 본다. 10분마다 도는 타이머를 기다리지
+않도록, 실제 설정으로 다음 실행 시각을 확인한 뒤 시험에서만 짧은 간격을 덧붙여 실제로
+불리는 것을 본다.
 
 이미지를 만들 때 패키지를 받고 컨테이너를 --privileged로 띄우므로 ``KISA_SEC_UPLOAD=1``
-일 때만 실행한다.
+일 때만 실행한다. 배포판이 많아 ``KISA_SEC_SYSTEMD_GROUP``으로 묶음 하나만 돌릴 수 있다
+(GitHub Actions는 묶음마다 따로 돌린다).
 """
 
 import os
@@ -15,13 +18,14 @@ import shlex
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
 import pytest
-from test_linux_collector import DEB, RPM
-from test_upload_flow import APT, DNF, docker, kst, root
+from test_linux_collector import DEB, OTHER_RPM, RPM
+from test_upload_flow import APT, APT11, DNF, YUM7, docker, kst, root
 
 from kisa_secmatch.notify import command
 from kisa_secmatch.upload import HOST_KEY_TYPES, check_key, parse_list
@@ -35,25 +39,44 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "collector/linux"
 SOURCE = Path(__file__).resolve().parents[2] / "src"
 _DEB = "systemd systemd-sysv dbus libpam-systemd openssh-server openssh-client cron iproute2 procps"
 _RPM = "systemd openssh-server openssh-clients polkit cronie procps-ng iproute shadow-utils"
+# Rocky 8, AlmaLinux 9 이미지는 컨테이너용으로 logind를 막아 두어 linger를 켤 수 없다.
+# 실제 서버처럼 다시 켠다(막혀 있지 않으면 바뀌는 것이 없다).
+_ENABLE = " && systemctl enable sshd crond && systemctl unmask systemd-logind"
 # 실제 서버처럼 systemd, sshd, cron, polkit이 돈다.
 IMAGES = {
-    # Rocky 8 이미지는 컨테이너용으로 logind를 막아 두어 linger를 켤 수 없다. 실제
-    # 서버처럼 다시 켠다.
-    "rocky8": (
-        RPM["rocky 8"],
-        DNF.format(_RPM)
-        + " && systemctl enable sshd crond && systemctl unmask systemd-logind",
-    ),
-    "rocky9": (RPM["rocky 9"], DNF.format(_RPM) + " && systemctl enable sshd crond"),
+    "rocky8": (RPM["rocky 8"], DNF.format(_RPM) + _ENABLE),
+    "rocky9": (RPM["rocky 9"], DNF.format(_RPM) + _ENABLE),
+    "rocky10": (RPM["rocky 10"], DNF.format(_RPM) + _ENABLE),
+    "alma9": (OTHER_RPM["almalinux 9"], DNF.format(_RPM) + _ENABLE),
+    "oracle9": (OTHER_RPM["ol 9"], DNF.format(_RPM) + _ENABLE),
+    "stream9": (OTHER_RPM["centos 9"], DNF.format(_RPM) + _ENABLE),
+    "ubuntu2004": (DEB["ubuntu 20.04"], APT.format(_DEB + " policykit-1")),
     "ubuntu2204": (DEB["ubuntu 22.04"], APT.format(_DEB + " policykit-1")),
     # 관제 노드로도 쓴다. 점검 계정이 실제 도구로 읽는지 보려고 Python 의존성을 넣는다.
     "ubuntu2404": (
         DEB["ubuntu 24.04"],
         APT.format(_DEB + " polkitd python3-httpx python3-jinja2"),
     ),
+    "debian11": (DEB["debian 11"], APT11.format(_DEB + " policykit-1")),
     "debian12": (DEB["debian 12"], APT.format(_DEB + " polkitd")),
+    "debian13": (DEB["debian 13"], APT.format(_DEB + " polkitd")),
+    "centos7": (
+        OTHER_RPM["centos 7"],
+        YUM7.format("openssh-server openssh-clients cronie procps-ng iproute"),
+    ),
 }
-VMS = ["rocky8", "rocky9", "ubuntu2204", "ubuntu2404", "debian12"]
+# systemd 없이 sshd와 crond만 띄운다.
+CRON_ONLY = {"centos7"}
+CONTROL = "ubuntu2404"
+GROUPS = {
+    "debian": [
+        "ubuntu2004", "ubuntu2204", "ubuntu2404", "debian11", "debian12", "debian13"
+    ],
+    "rocky": ["rocky8", "rocky9", "rocky10"],
+    "other": ["alma9", "oracle9", "stream9", "centos7"],
+}  # fmt: skip
+_GROUP = os.environ.get("KISA_SEC_SYSTEMD_GROUP", "")
+VMS = GROUPS[_GROUP] if _GROUP else [vm for group in GROUPS.values() for vm in group]
 STATE = "/home/sender/.local/state/kisa-secmatch"
 SEND = "/home/sender/.local/share/kisa-secmatch/kisa-sec-send.sh"
 UNITS = "/home/sender/.config/systemd/user"
@@ -76,18 +99,26 @@ class Lab:
     def network(self) -> str:
         return f"kisa-sd-{self.suffix}"
 
-    def start(self, role: str) -> str:
+    def build(self, role: str) -> str:
         image, install = IMAGES[role]
         tag = f"kisa-sd-{role}:{self.suffix}"
         extra = (
             " && useradd -m -s /bin/sh sender && useradd -m -s /bin/sh checker"
             " && mkdir -p /run/sshd && ssh-keygen -A"
         )
-        dockerfile = f'FROM {image}\nRUN {install}{extra}\nCMD ["/sbin/init"]\n'
+        if role in CRON_ONLY:
+            start = '["/bin/sh", "-c", "mkdir -p /run/sshd && /usr/sbin/sshd && exec /usr/sbin/crond -n"]'
+        else:
+            start = '["/sbin/init"]'
+        dockerfile = f"FROM {image}\nRUN {install}{extra}\nCMD {start}\n"
         docker("build", "-q", "-t", tag, "-", input=dockerfile)
         self.images.append(tag)
+        return tag
+
+    def start(self, role: str, tag: str) -> str:
         name = f"kisa-sd-{role}-{self.suffix}"
-        # systemd를 PID 1로 띄운다.
+        # systemd를 PID 1로 띄운다. CentOS 7도 같은 설정으로 띄워 로그인 기록(pam_loginuid)을
+        # 쓸 수 있게 한다.
         docker(
             "run", "-d", "--name", name, "--hostname", role,
             "--network", self.network, "--privileged", "--cgroupns=host",
@@ -107,26 +138,36 @@ class Lab:
         return docker("inspect", "-f", template, self.containers[role]).stdout.strip()
 
 
-def boot(container: str) -> None:
+def boot(lab: Lab, role: str) -> None:
     """systemd가 다 뜨고, root가 일반 계정으로 SSH 로그인할 수 있게 한다."""
-    for _ in range(60):
-        state = docker(
-            "exec", container, "systemctl", "is-system-running", check=False
-        ).stdout.strip()
+    container = lab.containers[role]
+    if role in CRON_ONLY:
+        check = "pgrep -x sshd >/dev/null && pgrep -x crond >/dev/null && echo running"
+    else:
+        check = "systemctl is-system-running"
+    # 장치를 기다리는 유닛은 90초 뒤에 포기하므로 그보다 길게 기다린다.
+    deadline = time.monotonic() + 180
+    while True:
+        state = docker("exec", container, "sh", "-c", check, check=False).stdout.strip()
         if state in ("running", "degraded"):
             break
+        if time.monotonic() > deadline:
+            jobs = docker("exec", container, "systemctl", "list-jobs", check=False)
+            raise AssertionError(f"{role}: 뜨지 않음: {state}\n{jobs.stdout}")
         time.sleep(1)
-    else:
-        raise AssertionError(f"systemd가 뜨지 않음: {state}")
+    start = "" if role in CRON_ONLY else (
+        "systemctl start ssh.socket 2>/dev/null || systemctl start ssh 2>/dev/null"
+        " || systemctl start sshd"
+    )  # fmt: skip
     root(
         container,
-        """
+        f"""
 [ -f /root/login ] || ssh-keygen -q -t ed25519 -N '' -f /root/login
 for user in sender checker; do
   install -d -o "$user" -g "$user" -m 700 "/home/$user/.ssh"
   install -o "$user" -g "$user" -m 600 /root/login.pub "/home/$user/.ssh/authorized_keys"
 done
-systemctl start ssh.socket 2>/dev/null || systemctl start ssh 2>/dev/null || systemctl start sshd
+{start}
 """,
     )
 
@@ -162,10 +203,15 @@ def wait_for(check: Callable[[], bool], seconds: int = 120) -> None:
 @pytest.fixture(scope="module")
 def lab() -> Iterator[Lab]:
     found = Lab()
+    roles = [CONTROL, *[vm for vm in VMS if vm != CONTROL]]
     try:
         docker("network", "create", "--internal", found.network)
-        for role in ["ubuntu2404", *[vm for vm in VMS if vm != "ubuntu2404"]]:
-            boot(found.start(role))
+        # 이미지를 만드는 시간이 대부분이라 동시에 만든다.
+        with ThreadPoolExecutor(4) as pool:
+            tags = dict(zip(roles, pool.map(found.build, roles), strict=True))
+        for role in roles:
+            found.start(role, tags[role])
+            boot(found, role)
         yield found
     finally:
         for name in found.containers.values():
@@ -185,7 +231,7 @@ def prepare_control(lab: Lab, role: str) -> str:
 
 
 def test_timers_and_cron_send_by_themselves(lab: Lab) -> None:
-    control = "ubuntu2404"
+    control = CONTROL
     host_key = prepare_control(lab, control)
     address = lab.ip(control)
     lines = {}
@@ -198,9 +244,14 @@ def test_timers_and_cron_send_by_themselves(lab: Lab) -> None:
         )
         assert code == 0, f"{vm}: {out}"
         # 일반 계정이 SSH 세션에서 스스로 linger를 켜고 systemd 타이머를 쓴다(기본
-        # polkit 설정). 못 켜면 cron으로 넘어가는데, 그 경로는 아래에서 따로 본다.
-        assert "Schedule: systemd user timer" in out, f"{vm}: {out}"
-        chosen[vm] = "systemd"
+        # polkit 설정). systemd가 없는 CentOS 7은 cron을 쓴다. 바꿔 넣는 cron 경로는
+        # 아래에서 모두 따로 본다.
+        if vm in CRON_ONLY:
+            assert "Schedule: cron" in out, f"{vm}: {out}"
+            chosen[vm] = "cron"
+        else:
+            assert "Schedule: systemd user timer" in out, f"{vm}: {out}"
+            chosen[vm] = "systemd"
         lines[vm] = next(line for line in out.splitlines() if line.startswith(f"{vm} "))
     print("고른 예약 방식:", chosen)
     added = root(
@@ -279,15 +330,20 @@ def test_timers_and_cron_send_by_themselves(lab: Lab) -> None:
     for vm in VMS:
         assert f"{vm} " in out and "정상" in out, out
 
-    # 재부팅해도 로그인하지 않은 채 타이머가 이어져 보낸다(관제 노드도 함께 재부팅).
-    addresses = {vm: lab.ip(vm) for vm in VMS}
-    for vm in VMS:
-        docker("restart", lab.containers[vm])
-    for vm in VMS:
-        boot(lab.containers[vm])
-        assert lab.ip(vm) == addresses[vm], (
-            f"{vm}: 재부팅 뒤 주소가 바뀌어 시험할 수 없음"
+    # 재부팅해도 로그인하지 않은 채 타이머와 cron이 이어져 보낸다(관제 노드도 함께
+    # 재부팅).
+    rebooted = [control, *[vm for vm in VMS if vm != control]]
+    addresses = {role: lab.ip(role) for role in rebooted}
+    for role in rebooted:
+        docker("restart", lab.containers[role])
+    for role in rebooted:
+        boot(lab, role)
+        assert lab.ip(role) == addresses[role], (
+            f"{role}: 재부팅 뒤 주소가 바뀌어 시험할 수 없음"
         )
+    for vm in VMS:
+        if chosen[vm] != "systemd":
+            continue
         active = as_user(
             lab.containers[vm],
             "sender",
@@ -296,11 +352,14 @@ def test_timers_and_cron_send_by_themselves(lab: Lab) -> None:
         assert active.strip() == "active", f"{vm}: {active}"
     day3 = kst("2030-03-05 08:01")
     for vm in VMS:
-        as_user(
-            lab.containers[vm],
-            "sender",
-            f"systemctl --user set-environment KISA_SECMATCH_TEST_NOW={day3}",
-        )
+        if chosen[vm] == "systemd":
+            as_user(
+                lab.containers[vm],
+                "sender",
+                f"systemctl --user set-environment KISA_SECMATCH_TEST_NOW={day3}",
+            )
+        else:
+            fast_cron(lab.containers[vm], day3)
     for vm in VMS:
         container = lab.containers[vm]
         wait_for(
@@ -364,8 +423,16 @@ test -s /tmp/line
     )
 
 
+def need(lab: Lab, *roles: str) -> None:
+    """관제 노드 시험은 Rocky 묶음에서만 돈다."""
+    missing = [role for role in dict.fromkeys(roles) if role not in lab.containers]
+    if missing:
+        pytest.skip(f"이 묶음에 없음: {', '.join(missing)}")
+
+
 def test_control_node_on_rocky_reloads_sshd(lab: Lab) -> None:
     """Rocky 관제 노드도 systemctl로 sshd에 새 설정을 읽힌다."""
+    need(lab, "rocky9", "rocky8")
     control = "rocky9"
     host_key = prepare_control(lab, control)
     vm = "rocky8"
@@ -388,6 +455,7 @@ def test_control_node_check_timer_and_cron(
     """notify schedule이 안내하는 09:00 점검을 그대로 등록해, 실제 systemd와 cron이
     정한 시각에 돌고 경로(공백, %)를 그대로 넘기는지 본다. uv 대신 받은 인자를 적는
     가짜 프로그램을 둔다."""
+    need(lab, "rocky9", role)
     container = lab.containers[role]
     root(
         container,

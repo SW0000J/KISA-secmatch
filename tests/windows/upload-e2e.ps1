@@ -276,6 +276,9 @@ Assert-True (-not (Test-Path -LiteralPath (Join-Path $Base $Account))) 'the fold
 # Windows can hold the profile of a recent SSH login until sshd restarts. Removal then
 # warns instead of restarting sshd, which would drop other SSH sessions.
 if ($result.Text -match 'Could not remove the Windows profile') { Write-Output 'note: the account profile was in use and is left with a warning' }
+$none = Invoke-Script (Join-Path $Installed 'kisa-sec-send.ps1') @('-Setup', '-Server', '127.0.0.1', '-HostKey', $key, '-Name', $Name, '-Schedule', 'none')
+Assert-True ($none.Code -eq 0) 'setup with -Schedule none runs'
+Assert-True ($null -eq (Get-ScheduledTask -TaskName 'kisa-sec-send' -ErrorAction SilentlyContinue)) '-Schedule none removes the task an earlier setup made'
 $result = Invoke-Script (Join-Path $Installed 'kisa-sec-send.ps1') @('-Uninstall')
 Assert-True ($result.Code -eq 0) 'uninstall runs'
 Assert-True ($null -eq (Get-ScheduledTask -TaskName 'kisa-sec-send' -ErrorAction SilentlyContinue)) 'the task is removed'

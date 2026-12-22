@@ -28,6 +28,9 @@ LOG_LINES=500
 REMOTE=kisa-sec-inventory.tsv
 ALIAS=kisa-control
 MARK='# kisa-sec-send'
+# 타이머 파일의 RandomizedDelaySec은 systemd 229부터 있다. CentOS 7(219)처럼 그보다
+# 오래된 systemd에서는 시험할 수 없는 타이머 대신 cron을 쓴다.
+TIMER_SYSTEMD=229
 newline='
 '
 
@@ -195,7 +198,7 @@ log() {
 # 실패를 기록하고 다음 시도 시각을 정한 뒤 끝낸다.
 failed() {
   write_file "$state/next_try" "$((now + $2))"
-  log "failed ($3): $1"
+  log "failed ($1): $3"
   warn "Failed: $3"
   exit "$1"
 }
@@ -302,8 +305,23 @@ has_user_systemd() {
   command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
 }
 
+# systemd 버전(첫 줄 "systemd 255 (255.4-1ubuntu8)"의 숫자). 없으면 0.
+systemd_version() {
+  version=$(systemctl --version 2>/dev/null | awk 'NR == 1 && $1 == "systemd" { print $2 }') || version=
+  version=${version%%[!0-9]*}
+  printf '%s\n' "${version:-0}"
+}
+
+# 이 세션에서 systemd 사용자 타이머를 쓸 수 있는지.
+user_timer() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  [ "$(systemd_version)" -ge "$TIMER_SYSTEMD" ] || return 1
+  has_user_systemd
+}
+
+# --value는 systemd 230부터 있어 쓰지 않는다.
 linger_on() {
-  [ "$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null)" = yes ]
+  loginctl show-user "$(id -un)" --property=Linger 2>/dev/null | grep -qx 'Linger=yes'
 }
 
 remove_cron() {
@@ -357,6 +375,9 @@ install_schedule() {
   case $1 in
     none) ;;
     systemd)
+      if command -v systemctl >/dev/null 2>&1 && [ "$(systemd_version)" -lt "$TIMER_SYSTEMD" ]; then
+        die "$EXIT_CONFIG" "systemd $(systemd_version) is too old for the timer (needs $TIMER_SYSTEMD or later). Use --schedule cron."
+      fi
       has_user_systemd || die "$EXIT_CONFIG" 'systemctl --user does not work in this session. Log in with ssh (not su), or use --schedule cron.'
       install_systemd || die "$EXIT_CONFIG" 'Could not enable the systemd timer.'
       scheduled=systemd
@@ -366,15 +387,17 @@ install_schedule() {
       scheduled=cron
       ;;
     auto)
-      if has_user_systemd; then
+      timer=no
+      if user_timer; then
+        timer=yes
         # 권한이 없으면 비밀번호를 묻지 않고 넘어간다.
         linger_on || loginctl --no-ask-password enable-linger "$(id -un)" >/dev/null 2>&1 || true
       fi
-      if has_user_systemd && linger_on && install_systemd; then
+      if [ "$timer" = yes ] && linger_on && install_systemd; then
         scheduled=systemd
       elif install_cron; then
         scheduled=cron
-      elif has_user_systemd && install_systemd; then
+      elif [ "$timer" = yes ] && install_systemd; then
         # 로그인한 동안에만 돈다. linger를 켜야 한다.
         scheduled=systemd-login
       fi
@@ -383,6 +406,11 @@ install_schedule() {
   case $scheduled in
     systemd | systemd-login) remove_cron ;;
     cron) remove_systemd ;;
+    none)
+      # 직접 돌리겠다고 정하면 앞서 넣은 예약 실행을 지운다. 둘 다 못 넣은 경우도 같다.
+      remove_cron
+      remove_systemd
+      ;;
   esac
   write_file "$state/schedule" "$scheduled"
 }

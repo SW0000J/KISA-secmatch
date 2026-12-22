@@ -9,13 +9,37 @@ KISA 보안공지에 나온 취약점이 내 컴퓨터에 설치된 소프트웨
 - 이 도구를 돌리는 컴퓨터(관제 노드)는 Windows와 Linux 어느 쪽이든 됩니다. 관제 노드는 자기 자신을 점검하고, 다른 컴퓨터에서 만든 수집 결과도 점검합니다.
 - Windows PC의 설치 목록과 Windows 빌드 번호를 읽습니다. 관리자 권한이 필요 없습니다.
 - KISA 보안공지와 KNVD에 나온 취약점을 CVE 원본과 대조해 판정합니다. Windows 자체는 Microsoft 보안 업데이트 자료와 비교합니다.
-- Ubuntu, Debian, Rocky 서버에서 수집한 패키지 목록도 같은 방식으로 점검합니다.
+- Ubuntu, Debian, Rocky 서버에서 수집한 패키지 목록도 같은 방식으로 점검합니다. 확인한 OS와 버전은 [지원 OS](#지원-os)에 있습니다.
 - 여러 대의 수집 결과를 한 번에 점검해 한 화면에 모읍니다.
 - VM과 PC가 매일 수집 결과를 관제 노드에 SFTP로 올립니다. 보내는 쪽과 관제 노드 모두 Linux와 Windows를 지원합니다.
 - 결과를 HTML 파일로 만듭니다.
 - 정기 점검에서 새로 생긴 취약점을 등록한 주소로 메일로 알립니다.
 
 > **최근 90일의 KISA 공지와 KNVD에 없는 취약점은 점검하지 않습니다.** 결과가 없어도 안전하다는 뜻이 아닙니다. 자동 보안 업데이트를 함께 켜 두세요.
+
+## 지원 OS
+
+✅는 GitHub의 자동 시험이나 실제 실행으로 확인한 것입니다. "미시험"은 같은 방식이라 될 것으로 보지만 확인하지 않은 것입니다.
+
+| OS | 수집 | 보내기 | 예약 실행 | 관제 노드 | 판정 |
+|---|---|---|---|---|---|
+| Ubuntu 22.04, 24.04 | ✅ | ✅ | ✅ 타이머 | ✅ 24.04 | 공식 자료와 대조 |
+| Ubuntu 20.04 | ✅ | ✅ | ✅ 타이머 | 미시험 | 같은 방식으로 비교 (이 버전은 대조 안 함) |
+| Debian 12, 13 | ✅ | ✅ | ✅ 타이머 | ✅ 13 | 공식 자료와 대조 |
+| Debian 11 | ✅ | ✅ | ✅ 타이머 | 미시험 | 같은 방식으로 비교 (이 버전은 대조 안 함) |
+| Rocky 8, 9, 10 | ✅ | ✅ | ✅ 타이머 | ✅ 8, 9 | 공식 자료와 대조 |
+| AlmaLinux 9 | ✅ | ✅ | ✅ 타이머 | 미시험 | Red Hat 자료로 비교 |
+| Oracle Linux 9 | ✅ | ✅ | ✅ 타이머 | 미시험 | 확인 필요 |
+| CentOS Stream 9 | ✅ | ✅ | ✅ 타이머 | 미시험 | 확인 필요 |
+| CentOS 7 | ✅ | ✅ | ✅ cron | 지원 안 함 | 확인 필요 |
+| AlmaLinux 8, Amazon Linux 2023 | ✅ | 미시험 | 미시험 | 미시험 | AlmaLinux는 Red Hat 자료, Amazon은 확인 필요 |
+| Windows 11 | ✅ | ✅ | 미시험 | 미시험 | Microsoft 자료 |
+| Windows Server 2022, 2025 | ✅ | ✅ | ✅ | ✅ | Microsoft 자료 |
+| Windows 10, Server 2019 | 미시험 | 미시험 | 미시험 | 미시험 | Microsoft 자료 |
+
+- **보내기:** 관제 노드에 SFTP로 올립니다. **예약 실행:** 로그아웃하거나 재부팅해도 10분마다 스스로 돕니다. 자세한 것은 [VM이 결과를 올리게 하기](#vm이-결과를-올리게-하기)에 있습니다.
+- CentOS 7, Debian 11은 지원이 끝났고, Ubuntu 20.04는 무료 지원이 끝났습니다. 보내기와 점검은 되지만 새 취약점의 수정이 배포판 자료에 나오지 않을 수 있으니 업그레이드를 계획하세요.
+- 그 밖의 OS(openSUSE, Alpine, CentOS 6, Windows Server 2016 등)는 지원하지 않습니다. openSUSE와 Alpine은 수집할 때 알리고 멈춥니다.
 
 ## 실행
 
@@ -178,10 +202,7 @@ VM과 PC가 매일 수집 결과를 관제 노드에 SFTP로 올립니다. 관�
 - VM은 처음 접속할 때 묻지 않고, 관제 노드에서 받은 호스트 키와 맞을 때만 보냅니다.
 - 도구는 관제 노드와 VM에서 실행할 명령과 스크립트를 보여 주기만 합니다. 시스템은 내용을 확인한 뒤 직접 바꿉니다.
 
-| | 보내는 쪽 | 관제 노드 |
-|---|---|---|
-| Linux | Ubuntu 22.04·24.04, Debian 12·13, Rocky 8·9, RHEL 계열. `sftp`(openssh-client)만 있으면 되고 root가 필요 없음 | Ubuntu, Debian, Rocky 등 OpenSSH 서버가 있는 Linux (권장) |
-| Windows | Windows 10·11, Server 2019 이후. 기본으로 들어 있는 `sftp.exe`를 씀 | OpenSSH 서버를 켤 수 있는 Windows 10·11, Server 2019 이후 |
+보내는 쪽은 `sftp`만 있으면 되고 root나 관리자 권한이 필요 없습니다. Linux는 openssh-client(Rocky, CentOS는 openssh-clients) 패키지, Windows는 기본으로 들어 있는 `sftp.exe`를 씁니다. 관제 노드에는 OpenSSH 서버가 필요하며, Linux를 권장합니다. 확인한 OS와 버전은 [지원 OS](#지원-os)에 있습니다.
 
 ### 순서
 
@@ -237,8 +258,8 @@ uv run kisa-secmatch upload list      # VM마다 마지막 업로드 시각, 크
 
 점검은 09:00이라 그 전에 여섯 번 시도할 수 있습니다. 09:00이 지나 올라온 결과는 다음 날 점검에 들어갑니다.
 
-- **Linux:** 로그아웃한 뒤에도 도는 systemd 사용자 타이머를 먼저 씁니다(`loginctl enable-linger`가 필요하며, 권한이 없으면 관리자에게 부탁하라고 알림). 쓸 수 없으면 cron에 등록합니다. `--schedule cron|systemd|none`으로 정할 수 있습니다. 키와 설정은 `~/.config/kisa-secmatch`, 기록은 `~/.local/state/kisa-secmatch/send.log`(최근 500줄)에 있습니다.
-- **Windows:** 작업 스케줄러에 본인 계정으로 등록합니다. 로그온하지 않아도 돌고 창이 뜨지 않는 방식(비밀번호를 저장하지 않음)을 먼저 쓰고, 안 되면 로그온한 동안에만 돕니다. 노트북 배터리로도 돕니다. 키, 설정, 기록은 `%LOCALAPPDATA%\kisa-secmatch\send`에 있습니다.
+- **Linux:** 로그아웃한 뒤에도 도는 systemd 사용자 타이머를 먼저 씁니다(`loginctl enable-linger`가 필요하며, 권한이 없으면 관리자에게 부탁하라고 알림). 쓸 수 없으면 cron에 등록합니다. systemd 229보다 오래된 시스템(CentOS 7은 219)은 타이머 설정을 다 알지 못해 cron을 씁니다. `--schedule cron|systemd|none`으로 정할 수 있고, `none`은 앞서 넣은 예약 실행을 지웁니다. 키와 설정은 `~/.config/kisa-secmatch`, 기록은 `~/.local/state/kisa-secmatch/send.log`(최근 500줄)에 있습니다.
+- **Windows:** 작업 스케줄러에 본인 계정으로 등록합니다. 로그온하지 않아도 돌고 창이 뜨지 않는 방식(비밀번호를 저장하지 않음)을 먼저 쓰고, 안 되면 로그온한 동안에만 돕니다. 노트북 배터리로도 돕니다. `-Schedule none`은 앞서 등록한 작업을 지웁니다. 키, 설정, 기록은 `%LOCALAPPDATA%\kisa-secmatch\send`에 있습니다.
 - `--status`(Windows `-Status`)는 설정, 관제 노드에 등록할 줄, 최근 기록을 보여 주고, `--uninstall`(Windows `-Uninstall`)은 예약 실행과 키, 설정, 기록을 지웁니다.
 
 | 종료 코드 | 뜻 |

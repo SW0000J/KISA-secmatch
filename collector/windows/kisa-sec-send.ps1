@@ -350,7 +350,12 @@ function Invoke-Setup([string]$Server, [string]$HostKey, [int]$Port, [string]$Na
         }
     }
     $scheduled = 'none'
-    if ($Schedule -eq 'auto') { $scheduled = Install-Task }
+    if ($Schedule -eq 'auto') {
+        $scheduled = Install-Task
+    } elseif (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        # -Schedule none means running it yourself. Remove the task an earlier setup made.
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    }
     Write-Text (Join-Path $Folder 'schedule') $scheduled
 
     $settings = @{ host = $Server; port = $Port; name = $Name }
