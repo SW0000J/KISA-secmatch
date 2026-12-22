@@ -150,6 +150,47 @@ def test_only_some_modules_run_programs() -> None:
         if any(module == "subprocess" for module, _ in imports(path))
     }
     assert runs == PROGRAMS
+    # notify.command는 인자 따옴표 처리만 쓴다.
+    tree = ast.parse(modules()["notify.command"].read_text(encoding="utf-8"))
+    used = {
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "subprocess"
+    }
+    assert used == {"list2cmdline"}
+
+
+def test_programs_are_not_started_another_way() -> None:
+    """os.system 같은 다른 방법으로 프로그램을 실행하지 않는다. 브라우저는 cli만 연다."""
+    starters = {"system", "popen", "startfile", "spawnl", "spawnv", "execv", "execl"}
+    for name, path in modules().items():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                assert not (node.value.id == "os" and node.attr in starters), name
+        for module, _ in imports(path):
+            if module == "webbrowser":
+                assert name == "cli", name
+            assert module not in ("importlib", "pty", "multiprocessing"), name
+
+
+def test_code_map_lists_every_file_and_named_functions_exist() -> None:
+    """코드 지도에 모든 파일이 있고, 진입점 표가 말하는 함수가 그 파일에 있다."""
+    text = DOCUMENT.read_text(encoding="utf-8")
+    code_map = text.split("## 코드 지도")[1].split("### Python이 아닌 것")[0]
+    listed = set(re.findall(r"^\| `([\w/]+\.py)` \|", code_map, flags=re.MULTILINE))
+    actual = {path.relative_to(SOURCE).as_posix() for path in modules().values()}
+    # 꾸러미 설명만 있는 __init__.py는 지도에 적지 않는다.
+    empty = {"__init__.py", "feeds/__init__.py", "judge/__init__.py"}
+    assert listed == actual - empty
+    entries = text.split("## 진입점")[1].split("## 층")[0]
+    for file, function in re.findall(
+        r"\]\(src/kisa_secmatch/([\w/]+\.py)\)의 `(\w+)`", entries
+    ):
+        source = (SOURCE / file).read_text(encoding="utf-8")
+        assert f"def {function}(" in source, f"{file}: {function}"
 
 
 def test_documented_files_exist() -> None:

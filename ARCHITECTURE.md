@@ -39,8 +39,8 @@
 | 명령 | 시작하는 곳 | 하는 일 |
 |---|---|---|
 | `kisa-secmatch` | [cli.py](src/kisa_secmatch/cli.py)의 `main` | 점검하고 결과 화면을 만듦 |
-| `kisa-secmatch notify ...` | [notify/command.py](src/kisa_secmatch/notify/command.py)의 `main` | 알림 설정, 받는 주소, 정기 점검 등록 방법 |
-| `kisa-secmatch upload ...` | [upload/command.py](src/kisa_secmatch/upload/command.py)의 `main` | 관제 노드에서 실행할 스크립트를 만들고 업로드 상황을 보여 줌 |
+| `kisa-secmatch notify ...` | `cli.main`이 [notify/command.py](src/kisa_secmatch/notify/command.py)의 `notify_main`으로 넘김 | 알림 설정, 받는 주소, 정기 점검 등록 방법 |
+| `kisa-secmatch upload ...` | `cli.main`이 [upload/command.py](src/kisa_secmatch/upload/command.py)의 `upload_main`으로 넘김 | 관제 노드에서 실행할 스크립트를 만들고 업로드 상황을 보여 줌 |
 | `sh kisa-sec-collect.sh` | [collector/linux](collector/linux/kisa-sec-collect.sh) | Linux 설치 목록 수집 |
 | `sh kisa-sec-send.sh` | [collector/linux](collector/linux/kisa-sec-send.sh) | 수집해 관제 노드에 올림, 예약 실행 등록 |
 | `kisa-sec-collect.ps1` | [collector/windows](collector/windows/kisa-sec-collect.ps1) | Windows 설치 목록 수집 |
@@ -154,7 +154,7 @@ flowchart TD
 
 | 파일 | 하는 일 |
 |---|---|
-| `inventory.py` | 수집 결과 파일을 만들고 읽음. 이 컴퓨터의 수집 스크립트를 부름 |
+| `inventory.py` | 수집 결과의 글자를 해석하고 검사(`parse_inventory`). 이 컴퓨터의 수집 스크립트를 부름(`collect`) |
 | `models.py` | 여러 모듈이 함께 쓰는 자료형 (`Finding`, `Verdict`, `Notice` 등) |
 | `versions.py` | 제품마다 형식이 다른 버전 비교 |
 | `output.py` | 터미널 출력 |
@@ -237,14 +237,15 @@ sequenceDiagram
     participant feeds
     participant report
     participant notify
-    cli->>cli: main → run_log → _locked(DataLock) → _scan
-    cli->>batch: load(paths), upload.load(폴더)
+    cli->>cli: main → run_log → _locked(DataLock) → _run → _scan
+    cli->>batch: find_files, load (upload.load는 cli가 직접 부름)
     batch-->>cli: 읽은 목록, 읽지 못한 것
     cli->>batch: scan_all(읽은 목록)
     batch->>scan: fetch_sources (한 번만)
-    scan->>feeds: KISA 공지, KNVD, CVE 원본
+    scan->>feeds: KISA 공지, KNVD, 실제 악용 목록
     loop 한 대씩
         batch->>scan: Scanner.judge(설치 목록)
+        scan->>feeds: CVE 원본, Microsoft 자료 (필요한 것만)
         scan->>judge: Windows는 judge.windows·microsoft·apps
         scan->>judge: Linux는 judge.linux + Grype
         judge-->>scan: Finding 목록
@@ -260,18 +261,20 @@ sequenceDiagram
 cli.main
   run_log                      실행 기록을 엶
   _locked                      data 폴더를 잠금
-    _scan
-      inventory.collect        이 컴퓨터를 점검할 때만
-      batch.load               --inventory의 파일들
-      upload.load              --uploads의 폴더
-      _prepare_grype           Linux 목록이 있을 때만
-      batch.scan_all
-        scan.fetch_sources     공지 자료를 한 번만 받음
-        Scanner.judge          한 대씩
-          _judge_pc            Windows: scan_microsoft, judge.apps
-          _judge_linux         Linux: judge.linux, Grype
-      report.render / render_many
-      _notify                  --notify일 때만
+    _run                       --notify면 알림 설정을 먼저 검사. 오류를 종료 코드로 바꾸고 실패를 알림
+      _scan
+        inventory.collect      이 컴퓨터를 점검할 때만
+        batch.find_files, load --inventory의 파일들 (하나면 read_inventory)
+        upload.load            --uploads의 폴더
+        _prepare_grype         Linux 목록이 있을 때만
+        batch.scan_all
+          scan.fetch_sources   KISA 공지, KNVD, 실제 악용 목록을 한 번만 받음
+          Scanner.judge        한 대씩. CVE 원본과 Microsoft 자료는 필요한 것만 받음
+            _judge_pc          Windows: scan_microsoft, judge.apps
+            _judge_linux       Linux: judge.linux, Grype
+        report.render / render_many
+        _notify                --notify일 때만
+        webbrowser.open        --no-open이 없을 때만
 ```
 
 ### 알림 (`notify.deliver`)
@@ -313,14 +316,15 @@ notify.deliver
 - 모듈은 같은 단이나 아래 단만 가져옵니다. 서로 돌아가며 가져오지 않습니다.
 - 기초 층은 기초 층만 가져옵니다.
 - 바깥과 통신하는 라이브러리는 정해진 모듈에서만 씁니다: `httpx`는 `feeds/http.py`와 `grype.py`, `smtplib`은 `notify/smtp.py`.
-- 다른 프로그램을 실행하는 것은 `grype.py`(Grype)와 `inventory.py`(수집 스크립트)뿐입니다. `notify/command.py`는 `subprocess`를 인자 따옴표 처리에만 씁니다.
+- 다른 프로그램을 실행하는 것은 `grype.py`(Grype)와 `inventory.py`(수집 스크립트)뿐입니다. `notify/command.py`는 `subprocess`를 인자 따옴표 처리(`list2cmdline`)에만 씁니다. `cli.py`는 결과 화면을 열 때 `webbrowser`를 씁니다.
+- 진입점 표와 코드 지도에 적은 파일과 함수가 실제로 있습니다. 모든 Python 파일이 코드 지도에 있습니다.
 
 시험이 검사하지 않지만 지키는 것입니다.
 
 - 판정 층은 네트워크, DB, 현재 시각을 직접 읽지 않습니다. 같은 입력이면 같은 결과가 나옵니다.
 - 수집 스크립트는 판정하지 않습니다. 설치 목록만 만듭니다.
-- 시스템을 바꾸는 일(계정, sshd 설정, 예약 실행)은 스크립트와 명령으로 보여 주고, 실행은 사람이 합니다.
-- 설정, 비밀번호, 수집 결과, 알림 기록은 `data/` 폴더에만 두고 저장소에 올리지 않습니다.
+- 관제 노드에서 시스템을 바꾸는 일(계정, sshd 설정, 정기 점검 등록)은 스크립트와 명령으로 보여 주고, 실행은 사람이 합니다. 보내는 쪽의 `--setup`은 그 계정의 키와 예약 실행(사용자 타이머, cron, 작업 스케줄러)을 직접 만듭니다.
+- 관제 노드의 설정, 비밀번호, 알림 기록, 결과는 `data/` 폴더에 두고 저장소에 올리지 않습니다. 보내는 쪽의 키와 설정은 그 계정의 홈 폴더에, 올라온 결과는 업로드 폴더에 있습니다.
 
 ## 어디를 고치나
 

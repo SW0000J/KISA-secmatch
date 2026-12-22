@@ -12,7 +12,7 @@ sh kisa-sec-collect.sh server.tsv
 uv run kisa-secmatch --inventory server.tsv --install-grype
 ```
 
-Linux 판정에는 외부 프로그램 [Grype](https://github.com/anchore/grype) 0.122.1을 씁니다. `--install-grype`는 처음 한 번만 필요합니다. 공식 배포 파일(약 30MB)을 받아 공개된 SHA-256과 비교하고, 다르면 설치하지 않습니다. 관제 노드는 Windows(x86-64), Linux(x86-64, ARM64)에서 쓸 수 있습니다.
+Linux 판정에는 외부 프로그램 [Grype](https://github.com/anchore/grype) 0.122.1을 씁니다. `--install-grype`는 처음 한 번만 필요합니다. 공식 배포 파일(약 32MB)을 받아 공개된 SHA-256과 비교하고, 다르면 설치하지 않습니다. 관제 노드는 Windows(x86-64), Linux(x86-64, ARM64)에서 쓸 수 있습니다.
 
 점검할 때마다 취약점 자료를 220MB쯤 받습니다. 압축을 풀면 약 3.6GB이며 점검이 끝나면 지웁니다. 여러 대를 한 번에 점검하면 한 번만 받습니다.
 
