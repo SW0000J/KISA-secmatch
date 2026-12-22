@@ -28,7 +28,12 @@ from kisa_secmatch.judge.linux import (
     to_findings,
     to_sbom,
 )
-from kisa_secmatch.judge.linux_packages import UNCOMPARED, Source, select
+from kisa_secmatch.judge.linux_packages import (
+    UNCOMPARED,
+    Source,
+    select,
+    support_ended,
+)
 from kisa_secmatch.judge.microsoft import find_apps
 from kisa_secmatch.models import (
     Coverage,
@@ -185,7 +190,9 @@ class Scanner:
                 incomplete=incomplete,
             )
         else:
-            groups = self._judge_linux(inventory, system, [*notices, *domestic])
+            groups = self._judge_linux(
+                inventory, system, [*notices, *domestic], today=today
+            )
             if incomplete:
                 groups[0][1].append(_system_check(system, _INCOMPLETE))
         return self._result(inventory, groups, (len(notices), len(domestic)), days)
@@ -234,10 +241,22 @@ class Scanner:
         return groups
 
     def _judge_linux(
-        self, inventory: Inventory, system: LinuxInfo, notices: Iterable[Notice]
+        self,
+        inventory: Inventory,
+        system: LinuxInfo,
+        notices: Iterable[Notice],
+        *,
+        today: date,
     ) -> list[tuple[str, list[Finding]]]:
         """패키지 목록을 Grype로 비교하고 KISA 공지에 나온 것만 남긴다."""
         notices = list(notices)
+        # Grype가 판정하지 못해도 알리도록 먼저 적는다.
+        ended = support_ended(system, today)
+        if ended is not None:
+            self._coverage.errors.append(
+                f"지원이 끝난 배포판입니다({ended.isoformat()}에 무료 보안 업데이트 "
+                "종료). 새 취약점의 수정이 나오지 않으므로 지원 중인 버전으로 옮기세요."
+            )
         targets, kernel = select(system, inventory.packages)
         known: dict[str, list[Notice]] = {}
         for notice in notices:
@@ -272,7 +291,7 @@ class Scanner:
                 f"실행 중인 커널 {kernel.running}만 비교했습니다. 함께 설치된 커널"
                 f"({', '.join(kernel.others)})이 더 새 버전이면 재부팅해야 적용됩니다."
             )
-        if report.ended:
+        if report.ended and ended is None:
             self._coverage.errors.append(
                 "지원이 끝난 배포판이라 커널을 비롯한 새 취약점이 자료에 없을 수 "
                 "있습니다. Ubuntu는 Ubuntu Pro에 수정 버전이 있을 수 있습니다."

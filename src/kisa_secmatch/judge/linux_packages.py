@@ -4,6 +4,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import date
 from enum import Enum
 
 from kisa_secmatch.inventory import LinuxInfo, Package
@@ -22,6 +23,15 @@ _DEB_MAINTAINER = {
 # 고친 취약점만 있고 여러 커널 계열이 한 이름을 쓴다. CentOS Stream은 RHEL보다 앞선
 # 버전을 쓴다. 공식 자료와 대조해 보지 않은 배포판은 여기에 넣지 않는다.
 _RPM_COMPARABLE = {"rocky", "almalinux", "rhel"}
+# 무료 보안 업데이트가 끝난 날. Grype의 자료에 지원 종료 정보가 없는 배포판만 적는다
+# (Ubuntu와 Debian은 Grype가 알려 준다). CentOS Linux 8과 Stream 8은 이름이 같아 더
+# 늦은 Stream 8의 날짜를 쓴다. Stream 9의 날짜는 Red Hat이 밝힌 예정일이다.
+_SUPPORT_ENDED = {
+    ("centos", "6"): date(2020, 11, 30),
+    ("centos", "7"): date(2024, 6, 30),
+    ("centos", "8"): date(2024, 5, 31),
+    ("centos", "9"): date(2027, 5, 31),
+}
 # AlmaLinux는 모듈의 빌드 번호를 따로 붙여 Red Hat의 수정 버전과 순서가 다르다.
 _OWN_MODULES = {"almalinux"}
 # 배포판만 만드는 기본 패키지. 외부 저장소가 바꾸지 않으므로, 이 패키지를 만든 곳을 이
@@ -114,6 +124,16 @@ def select(
             source = _deb_source(system, package, codename)
         targets.append(Target(package, source, name, version))
     return targets, Kernel(system.kernel, running, tuple(sorted(others)))
+
+
+def support_ended(system: LinuxInfo, today: date) -> date | None:
+    """이 배포판의 무료 보안 업데이트가 끝났으면 끝난 날을 돌려준다.
+
+    Grype가 지원 종료를 알려 주지 않는 배포판만 안다. 모르는 배포판과 아직 지원 중인
+    배포판은 None이다.
+    """
+    ended = _SUPPORT_ENDED.get((system.id, system.version.partition(".")[0]))
+    return ended if ended is not None and ended < today else None
 
 
 def uses_extended_support(packages: Iterable[Package]) -> bool:
