@@ -185,6 +185,7 @@ $result = Invoke-Script "$Work\remove.ps1"
 Assert-True ($result.Code -eq 0) 'remove script runs'
 Assert-True ($null -eq (Get-LocalUser -Name $Account -ErrorAction SilentlyContinue)) 'the account is removed'
 Assert-True (-not (Test-Path -LiteralPath (Join-Path $Base $Account))) 'the folder is moved away'
+Assert-True (-not ($result.Text -match 'Could not remove the Windows profile')) 'the account profile is removed'
 $result = Invoke-Script (Join-Path $Installed 'kisa-sec-send.ps1') @('-Uninstall')
 Assert-True ($result.Code -eq 0) 'uninstall runs'
 Assert-True ($null -eq (Get-ScheduledTask -TaskName 'kisa-sec-send' -ErrorAction SilentlyContinue)) 'the task is removed'

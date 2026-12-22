@@ -568,7 +568,7 @@ def test_old_list_and_unread_file_are_sent_once(tmp_path: Path) -> None:
     run(tmp_path, old, sender=sender, failed=broken, when=NOW + timedelta(days=1))
     (text,) = sender.bodies()
     assert "7일보다 오래된 수집 결과 (다시 수집하세요): web" in text
-    assert "읽지 못한 파일 db.tsv: 알 수 없는 행" in text
+    assert "읽지 못한 수집 결과 db.tsv: 알 수 없는 행" in text
     run(tmp_path, old, sender=sender, failed=broken, when=NOW + timedelta(days=2))
     assert not sender.messages
 
@@ -882,14 +882,14 @@ def test_lasting_problems_stay_in_every_mail(tmp_path: Path) -> None:
         sender=sender,
     )
     (first,) = sender.bodies()
-    assert "공통: 실제 악용 목록" in first and "읽지 못한 파일 db.tsv" in first
+    assert "공통: 실제 악용 목록" in first and "읽지 못한 수집 결과 db.tsv" in first
     later = NOW + notify_changes.HEARTBEAT
     host = checked("web", NODE, shared=(kev,), collected=later.isoformat())
     run(tmp_path, host, failed=broken, sender=sender, when=later)
     (weekly,) = sender.bodies()
     # 첫 메일에도 있던 문제라 새로 생긴 표시가 없다.
     assert f"공통: {kev}\n" in weekly
-    assert "읽지 못한 파일 db.tsv: 알 수 없는 행" in weekly
+    assert "읽지 못한 수집 결과 db.tsv: 알 수 없는 행" in weekly
     assert "이번에 점검하지 않은 서버 (수집 결과를 확인하세요): old" in weekly
 
 

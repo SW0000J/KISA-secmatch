@@ -20,7 +20,7 @@ from kisa_secmatch.cli import main
 from kisa_secmatch.inventory import parse_inventory
 from kisa_secmatch.models import Coverage
 from kisa_secmatch.notify import changes as notify_changes
-from kisa_secmatch.notify import config
+from kisa_secmatch.notify import config, deliver
 from kisa_secmatch.scan import Result
 from kisa_secmatch.upload import (
     FILE,
@@ -489,6 +489,45 @@ def test_upload_notes_and_renamed_computer_are_sent(tmp_path: Path) -> None:
     again = stale.replace("18", "17")
     third = notify_changes.current_view([item("pc-b", again)], [], later)
     assert notify_changes.compare(snapshot, third, later).new_notes == {}
+
+
+def test_mail_shows_upload_problems_and_renamed_computer(tmp_path: Path) -> None:
+    def item(computer: str, *notes: str) -> Checked:
+        return Checked("kisa-web01/in", result(computer), "web01", notes)
+
+    setup = ["notify", "setup", "--from", "alert@example.com", "--data", str(tmp_path)]
+    assert main(setup) == 0
+    config.add(tmp_path, "kim@example.com")
+    sender = Recorder()
+    extra = "업로드 폴더에 예상하지 않은 파일 1개: evil.sh"
+    deliver(tmp_path, [item("pc-a")], [], NOW, tmp_path / "r.html", sender)
+    sender.messages.clear()
+    later = NOW + timedelta(days=1)
+    deliver(tmp_path, [item("pc-b", extra)], [], later, tmp_path / "r.html", sender)
+    (message,) = sender.messages
+    text = str(message.get_content())
+    assert (
+        "■ 업로드 상황\n  web01: 업로드 폴더에 예상하지 않은 파일 1개: evil.sh (새로)"
+        in text
+    )
+    assert (
+        "컴퓨터 이름이 바뀐 서버 (업로드 키를 다른 컴퓨터에 옮겼는지 확인하세요): web01 (pc-a → pc-b)"
+        in text
+    )
+    assert str(message["Subject"]) == "[KISA-secmatch] 업로드한 컴퓨터의 이름이 바뀜"
+    # 메일 제목에는 VM이 정한 글자를 넣지 않는다.
+    assert "evil" not in str(message["Subject"]) and "pc-" not in str(
+        message["Subject"]
+    )
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.messages: list[Any] = []
+
+    def send(self, messages: Sequence[Any]) -> dict[str, str]:
+        self.messages += messages
+        return {}
 
 
 def test_old_state_without_upload_fields_still_loads(tmp_path: Path) -> None:

@@ -213,6 +213,15 @@ PLACEHOLDER_FOLDER = "<수집 결과 폴더>"
 _KST = timezone(timedelta(hours=9))
 
 
+_ZONE_FILE = Path("/usr/share/zoneinfo/Asia/Seoul")
+
+
+def korean_zone_known() -> bool:
+    """systemd가 Asia/Seoul을 읽을 수 있는지. 시간대 자료(tzdata)가 없으면 타이머를
+    읽지 못해 정기 점검이 돌지 않는다(최소 설치 이미지)."""
+    return sys.platform != "linux" or _ZONE_FILE.exists()
+
+
 def local_nine() -> datetime:
     """한국 시각 09:00을 이 컴퓨터의 시각으로 바꾼다. cron은 이 컴퓨터의 시간대를 따른다."""
     today = datetime.now(_KST).replace(hour=9, minute=0, second=0, microsecond=0)
@@ -268,7 +277,18 @@ def schedule_lines(
     cron = " ".join(shlex.quote(word) for word in [uv, *words]).replace("%", "\\%")
     units = "~/.config/systemd/user"
     nine = local_nine()
+    if korean_zone_known():
+        calendar, zone_note = "*-*-* 09:00:00 Asia/Seoul", []
+    else:
+        calendar = f"*-*-* {nine:%H:%M}:00"
+        zone_note = [
+            "주의: 이 컴퓨터에 시간대 자료(tzdata)가 없어 systemd가 Asia/Seoul을 읽지 "
+            f"못합니다. 한국 시각 09:00을 이 컴퓨터 시각 {nine:%H:%M}으로 적었습니다. "
+            "tzdata를 설치한 뒤 다시 보면 Asia/Seoul로 적습니다.",
+            "",
+        ]
     return [
+        *zone_note,
         "Linux systemd 타이머 (권장, 매일 한국 시각 09:00, 꺼져 있어 놓친 실행은 켜졌을 "
         "때 돎):",
         f"mkdir -p {units}",
@@ -283,7 +303,7 @@ def schedule_lines(
         "[Unit]",
         "Description=KISA-secmatch 매일 한국 시각 09:00",
         "[Timer]",
-        "OnCalendar=*-*-* 09:00:00 Asia/Seoul",
+        f"OnCalendar={calendar}",
         "Persistent=true",
         "[Install]",
         "WantedBy=timers.target",
@@ -291,6 +311,7 @@ def schedule_lines(
         "systemctl --user daemon-reload",
         "systemctl --user enable --now kisa-secmatch.timer",
         'loginctl enable-linger "$USER"   # 로그아웃한 동안에도 돌게',
+        "systemctl --user list-timers kisa-secmatch.timer   # 다음 실행 시각 확인",
         "",
         "또는 cron (crontab -e, 꺼져 있던 동안의 실행은 다시 돌리지 않음). cron은 이 "
         f"컴퓨터의 시간대를 따르므로 한국 시각 09:00을 이 컴퓨터 시각 "

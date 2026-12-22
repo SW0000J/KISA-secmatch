@@ -364,7 +364,7 @@ def _summary_many(
         for note in item.notes:
             _say(f"  주의: {server_name(item)}: {note}")
     if failed:
-        _say(f"읽지 못한 파일 {len(failed)}개")
+        _say(f"읽지 못한 수집 결과 {len(failed)}개")
         for entry in failed:
             _say(f"  {entry.name}: {entry.reason}")
     if pending:

@@ -224,12 +224,19 @@ function Remove-Machine([string]$Name) {{
     Remove-Item -LiteralPath (Join-Path $Keys $user) -Force -ErrorAction SilentlyContinue
     if ($account) {{
         $sid = $account.SID.Value
+        # End its SFTP sessions so that Windows lets go of the account's profile.
+        Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object {{ $_.UserName -like "*\\$user" }} | Stop-Process -Force -ErrorAction SilentlyContinue
         Remove-LocalUser -Name $user
-        # Windows may still hold the profile of a recent login. It is only tidying up.
-        try {{
-            Get-CimInstance -ClassName Win32_UserProfile | Where-Object {{ $_.SID -eq $sid }} | Remove-CimInstance -ErrorAction Stop
+        # Windows may hold the profile of a recent login for a while. It is only tidying up.
+        $profileGone = $false
+        for ($try = 0; $try -lt 5 -and -not $profileGone; $try++) {{
+            try {{
+                Get-CimInstance -ClassName Win32_UserProfile | Where-Object {{ $_.SID -eq $sid }} | Remove-CimInstance -ErrorAction Stop
+                $profileGone = $true
+            }}
+            catch {{ Start-Sleep -Seconds 3 }}
         }}
-        catch {{
+        if (-not $profileGone) {{
             Write-Warning "Could not remove the Windows profile of $user now (in use). Remove it later in System Properties > User Profiles."
         }}
     }}

@@ -278,7 +278,9 @@ def test_linux_schedule_catches_up_missed_runs(tmp_path: Path) -> None:
     lines = "\n".join(command.schedule_lines(tmp_path, "/srv/50%/servers", "linux"))
     assert "Persistent=true" in lines
     # 클라우드 이미지는 시간대가 UTC라 시간대를 적지 않으면 한국 시각 18:00에 돈다.
-    assert "OnCalendar=*-*-* 09:00:00 Asia/Seoul" in lines
+    assert "OnCalendar=*-*-* 09:00:00 Asia/Seoul" in lines or not (
+        command.korean_zone_known()
+    )
     assert "systemctl --user enable --now kisa-secmatch.timer" in lines
     assert "loginctl enable-linger" in lines
     # systemd는 %를 %%로, cron은 \\%로 적어야 한다.
@@ -308,6 +310,20 @@ def test_cron_runs_at_nine_korean_time(
     )
     lines = command.schedule_lines(tmp_path, "/srv/servers", "linux")
     assert any(line.startswith(expected) for line in lines)
+
+
+def test_timer_without_zone_data_uses_local_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 시간대 자료가 없으면 systemd가 Asia/Seoul을 읽지 못해 타이머가 돌지 않는다.
+    monkeypatch.setattr(command, "korean_zone_known", lambda: False)
+    monkeypatch.setattr(
+        command, "local_nine", lambda: datetime(2026, 12, 22, 0, tzinfo=UTC)
+    )
+    lines = "\n".join(command.schedule_lines(tmp_path, "/srv/servers", "linux"))
+    assert "OnCalendar=*-*-* 00:00:00\n" in lines and "Asia/Seoul\n" not in lines
+    assert "tzdata" in lines
+    assert "systemctl --user list-timers kisa-secmatch.timer" in lines
 
 
 def test_schedule_can_check_uploads(tmp_path: Path) -> None:
