@@ -139,10 +139,9 @@ $hadGlobal = $original -match '(?m)^# kisa-secmatch global begin'
 $text = [regex]::Replace($original, '(?ms)^# kisa-secmatch (global )?begin\\r?\\n.*?^# kisa-secmatch (global )?end\\r?\\n?', '')
 $text = $text.TrimEnd() + "`r`n"
 if ($hadGlobal -or $fresh) {{
-    # Settings before the first Match line apply to every account.
+    # At the very top: sshd uses the first value it reads, so these win over later lines.
     $global = "# kisa-secmatch global begin`r`n{GLOBAL.replace(chr(10), "`r`n")}`r`n# kisa-secmatch global end`r`n"
-    $first = [regex]::Match($text, '(?mi)^[ \\t]*Match[ \\t]')
-    if ($first.Success) {{ $text = $text.Insert($first.Index, $global) }} else {{ $text += $global }}
+    $text = $global + $text
 }}
 else {{
     Write-Warning 'sshd was already set up on this computer, so its global settings and firewall were left as they are. Make sure password logins and the allowed addresses are limited as you intend.'

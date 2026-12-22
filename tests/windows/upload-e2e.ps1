@@ -43,11 +43,13 @@ $service = Get-Service -Name sshd -ErrorAction SilentlyContinue
 if ($service -and $service.Status -eq 'Running') {
     # An sshd that is already in use keeps its global settings.
     $before = [IO.File]::ReadAllText($sshdConfig)
+    Write-Output 'existing global settings:'
+    ($before -split "`r?`n") | Where-Object { $_ -match '^\s*(AllowGroups|AllowUsers|PasswordAuthentication|Match)\b' } | Out-Host
     $result = Invoke-Script "$Work\server.ps1"
     Assert-True ($result.Code -eq 0) 'server script runs with an sshd already in use'
     Assert-True ($result.Text -match 'already set up') 'it warns that global settings were left alone'
     $config = [IO.File]::ReadAllText($sshdConfig)
-    Assert-True ($config -notmatch '(?m)^AllowGroups') 'an sshd already in use keeps its global settings'
+    Assert-True ($config -notmatch '(?m)^AllowGroups kisa-upload') 'an sshd already in use keeps its global settings'
     Assert-True ($config.Contains(($before -replace '\s+$', ''))) 'the existing settings are kept'
     # Make it look never enabled to check the case where kisa-secmatch turns sshd on.
     Stop-Service -Name sshd
@@ -57,7 +59,7 @@ $result = Invoke-Script "$Work\server.ps1"
 Assert-True ($result.Code -eq 0) 'server script runs'
 $config = [IO.File]::ReadAllText($sshdConfig)
 Assert-True ($config -match '(?m)^AllowGroups kisa-upload') 'a newly started sshd accepts only upload accounts'
-Assert-True ($config.IndexOf('AllowGroups kisa-upload') -lt $config.IndexOf('Match Group kisa-upload')) 'global settings come before the Match blocks'
+Assert-True ($config.StartsWith('# kisa-secmatch global begin')) 'global settings come first, so sshd uses them'
 Assert-True (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP').Enabled.Equals([Microsoft.PowerShell.Cmdletization.GeneratedTypes.NetSecurity.Enabled]::True)) 'the firewall rule is off until a VM is registered'
 Assert-True ((Get-Service sshd).Status -eq 'Running') 'sshd runs'
 $again = Invoke-Script "$Work\server.ps1"
