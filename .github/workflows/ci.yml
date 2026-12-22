@@ -136,6 +136,23 @@ jobs:
           KISA_SEC_UPLOAD: "1"
           KISA_SEC_SYSTEMD_GROUP: ${{ matrix.group }}
 
+  # 저장소 규칙이 "전달 시험 (systemd)"라는 이름의 검사를 요구한다. 묶음을 바꿔도 이
+  # 이름이 남도록, 묶음이 모두 통과했을 때만 통과하는 검사를 둔다.
+  upload-systemd-all:
+    name: 전달 시험 (systemd)
+    if: always()
+    needs: upload-systemd
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: 묶음이 모두 통과했는지 확인
+        run: |
+          echo "묶음 결과: $RESULT"
+          [ "$RESULT" = success ]
+        env:
+          RESULT: ${{ needs.upload-systemd.result }}
+
   upload-windows:
     name: 전달 시험 (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -158,6 +175,22 @@ jobs:
       - name: Windows 관제 노드와 PC
         shell: powershell
         run: .\tests\windows\upload-e2e.ps1
+
+  # 저장소 규칙이 요구하는 이름. 두 머신이 모두 통과했을 때만 통과한다.
+  upload-windows-all:
+    name: 전달 시험 (Windows)
+    if: always()
+    needs: upload-windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: 두 머신이 모두 통과했는지 확인
+        run: |
+          echo "머신 결과: $RESULT"
+          [ "$RESULT" = success ]
+        env:
+          RESULT: ${{ needs.upload-windows.result }}
 
   powershell:
     name: PowerShell 검사
