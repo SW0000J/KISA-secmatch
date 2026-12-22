@@ -5,6 +5,7 @@ pre-commit의 push 검사는 마지막 상태의 파일만 본다. 한 커밋에
 본다. pre-commit이 PRE_COMMIT_FROM_REF와 PRE_COMMIT_TO_REF를 넘겨준다.
 """
 
+import ipaddress
 import os
 import re
 import subprocess
@@ -15,7 +16,8 @@ import tomllib
 NAME = re.compile(
     r"(?i)(^|/)(notify[^/]*\.toml|notify-state[^/]*\.json"
     r"|smtp[^/]*\.(toml|json|txt|properties|ya?ml|ini|cfg)|[^/]*\.secret(\.[^/]*)?"
-    r"|[^/]*\.eml|[^/]*\.tmp|\.kisa-secmatch\.lock)$"
+    r"|[^/]*\.eml|[^/]*\.tmp|\.kisa-secmatch\.lock|upload_key(\.[^/]*)?"
+    r"|vms[^/]*\.txt|known_hosts)$"
 )
 # 이 도구가 만든 알림 파일의 표식. 이 파일에 그대로 적으면 이 파일이 걸린다.
 MARKER = ("kisa-secmatch" + "-private").encode()
@@ -24,7 +26,13 @@ ALLOWED = {".pre-commit-config.yaml"}
 # 올려도 되는 예시 파일. 이름 규칙에 걸리지만 예시 값만 들어 있으면 허용한다.
 EXAMPLE_SETTINGS = "shared/examples/notify.example.toml"
 EXAMPLE_LOGIN = "shared/examples/smtp.secret.example"
-EXAMPLES = {EXAMPLE_SETTINGS, EXAMPLE_LOGIN}
+EXAMPLE_LIST = "shared/examples/vms.example.txt"
+EXAMPLES = {EXAMPLE_SETTINGS, EXAMPLE_LOGIN, EXAMPLE_LIST}
+# 문서에 쓰라고 정해 둔 주소(RFC 5737, RFC 3849)
+_EXAMPLE_NETWORKS = [
+    ipaddress.ip_network(text)
+    for text in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")
+]
 PLACEHOLDER = "CHANGE-ME"
 _EXAMPLE_DOMAIN = re.compile(r"(?i)(^|[.@])example\.com$")
 _SECRET_KEYS = {"password", "pass", "passwd", "pwd", "secret", "token"}
@@ -79,6 +87,8 @@ def example_problem(name: str, body: bytes) -> str:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
         return "UTF-8이 아님"
+    if name == EXAMPLE_LIST:
+        return _list_problem(text)
     if name == EXAMPLE_LOGIN:
         first, *rest = text.splitlines() or [""]
         if first != PLACEHOLDER or any(
@@ -103,6 +113,27 @@ def example_problem(name: str, body: bytes) -> str:
     real = [value for value in values if value and not _EXAMPLE_DOMAIN.search(value)]
     if real or "cafile" in sender:
         return "설정 예시에 example.com이 아닌 값이 있음"
+    return ""
+
+
+def _list_problem(text: str) -> str:
+    """VM 목록 예시의 주소가 모두 문서용 주소인지 본다."""
+    for line in text.splitlines():
+        words = line.split()
+        if not words or words[0].startswith("#"):
+            continue
+        try:
+            network = ipaddress.ip_network(
+                words[1] if len(words) > 1 else "", strict=False
+            )
+        except ValueError:
+            return "VM 목록 예시를 읽지 못함"
+        if not any(
+            network.subnet_of(example)
+            for example in _EXAMPLE_NETWORKS
+            if network.version == example.version
+        ):
+            return "VM 목록 예시에 문서용(192.0.2.0/24 등)이 아닌 주소가 있음"
     return ""
 
 

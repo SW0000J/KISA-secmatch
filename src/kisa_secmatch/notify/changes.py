@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from kisa_secmatch.batch import Checked, Failed, host_name
+from kisa_secmatch.batch import Checked, Failed, host_name, server_name
 from kisa_secmatch.inventory import LinuxInfo, WindowsInfo
 from kisa_secmatch.judge.windows import msrc_product_name
 from kisa_secmatch.models import Finding, Verdict
@@ -71,6 +71,10 @@ class HostView:
     incomplete: bool
     stale: bool
     findings: tuple[Finding, ...]
+    # 업로드에 알릴 것의 종류와 원문. 빠진 자료가 아니므로 incomplete와 관계없다.
+    notes: dict[str, str] = field(default_factory=dict)
+    # 수집 결과 안의 컴퓨터 이름. 관제 노드에 올라온 결과에서 바뀌면 알린다.
+    computer: str = ""
 
 
 @dataclass(frozen=True)
@@ -91,13 +95,13 @@ def current_view(
     """점검 결과를 비교할 수 있는 모양으로 바꾼다."""
     names: dict[str, int] = {}
     for item in checked:
-        name = host_name(item.result.inventory)
+        name = server_name(item)
         names[name] = names.get(name, 0) + 1
     hosts: dict[str, HostView] = {}
     shared: dict[str, str] = {}
     for item in checked:
         result = item.result
-        name = host_name(result.inventory)
+        name = server_name(item)
         # 이름이 같은 서버가 있으면 한 서버의 새 취약점이 다른 서버의 기록에 가려진다.
         # 서버 이름은 수집 결과에서 오므로 "web (a.tsv)"처럼 다른 열쇠를 흉내 낼 수도
         # 있다. 겹치지 않을 때까지 늘린다.
@@ -119,6 +123,8 @@ def current_view(
             incomplete=bool(result.coverage.errors),
             stale=now - collected > STALE,
             findings=tuple(result.findings),
+            notes={error_kind(text): text for text in item.notes},
+            computer=host_name(result.inventory),
         )
     first = checked[0].result if checked else None
     return Current(
@@ -166,6 +172,9 @@ class Changes:
     new_shared: list[str] = field(default_factory=list)
     new_stale: list[str] = field(default_factory=list)
     new_failed: list[str] = field(default_factory=list)
+    new_notes: dict[str, list[str]] = field(default_factory=dict)
+    # 서버 이름, 지난 컴퓨터 이름, 이번 컴퓨터 이름
+    renamed: list[tuple[str, str, str]] = field(default_factory=list)
     # 이번에 점검하지 않은 서버 전체 (새로 빠진 서버 포함)
     absent: list[str] = field(default_factory=list)
     days_changed: tuple[int, int] | None = None
@@ -182,13 +191,21 @@ class Changes:
 
     @property
     def troubled(self) -> bool:
-        """새로 빠진 자료나 읽지 못한 파일이 있다."""
-        return bool(self.new_errors or self.new_shared or self.new_failed)
+        """새로 빠진 자료, 읽지 못한 파일, 업로드 문제가 있다."""
+        return bool(
+            self.new_errors or self.new_shared or self.new_failed or self.new_notes
+        )
 
     @property
     def moved(self) -> bool:
-        """점검한 서버가 바뀌었거나 새로 오래된 수집 결과가 있다."""
-        return bool(self.appeared or self.missing or self.forgotten or self.new_stale)
+        """점검한 서버나 컴퓨터 이름이 바뀌었거나 새로 오래된 수집 결과가 있다."""
+        return bool(
+            self.appeared
+            or self.missing
+            or self.forgotten
+            or self.new_stale
+            or self.renamed
+        )
 
     @property
     def should_send(self) -> bool:
@@ -239,8 +256,15 @@ def compare(
         errors = sorted(set(host.errors) - set(record["errors"] if record else []))
         if errors:
             changes.new_errors[name] = [host.errors[kind] for kind in errors]
+        notes = sorted(set(host.notes) - set(record.get("notes", []) if record else []))
+        if notes:
+            changes.new_notes[name] = [host.notes[kind] for kind in notes]
         if host.stale and not (record and record["stale"]):
             changes.new_stale.append(name)
+        # 키를 다른 컴퓨터에 복사해 그 VM 이름으로 올리는 것을 잡는다.
+        before_computer = record.get("computer", "") if record else ""
+        if before_computer and host.computer and before_computer != host.computer:
+            changes.renamed.append((name, before_computer, host.computer))
     for name, record in before.items():
         if name in current.hosts:
             continue
@@ -290,6 +314,8 @@ def remember(
         hosts[name] = {
             "items": {kind: sorted(keys) for kind, keys in items.items() if keys},
             "errors": sorted(host.errors),
+            "notes": sorted(host.notes),
+            "computer": host.computer,
             "stale": host.stale,
             "present": True,
             "last_seen": now.isoformat(),
@@ -359,6 +385,8 @@ def _check_snapshot(snapshot: dict[str, Any]) -> None:
         bool(record["present"])
         bool(record["stale"])
         list(record["errors"])
+        list(record.get("notes", []))
+        str(record.get("computer", ""))
         for items in record["items"].values():
             _keys(items)
 

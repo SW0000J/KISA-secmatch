@@ -53,6 +53,11 @@ ROOT = Path(__file__).resolve().parents[2]
         "deploy/smtp.properties",
         "smtp.yml",
         "data/.kisa-secmatch.lock",
+        "data/vms.txt",
+        "vms-lab.txt",
+        "upload_key",
+        "upload_key.pub",
+        "known_hosts",
     ],
 )
 def test_notify_files_are_ignored(path: str) -> None:
@@ -78,6 +83,9 @@ def test_notify_files_are_ignored(path: str) -> None:
         "tests/unit/test_notify.py",
         "shared/examples/notify.example.toml",
         "shared/examples/smtp.secret.example",
+        "shared/examples/vms.example.txt",
+        "collector/linux/kisa-sec-send.sh",
+        "collector/windows/kisa-sec-send.ps1",
     ],
 )
 def test_source_files_are_not_ignored(path: str) -> None:
@@ -1179,7 +1187,7 @@ def test_push_check_allows_only_clean_examples(
     monkeypatch.chdir(tmp_path)
     folder = tmp_path / "shared" / "examples"
     folder.mkdir(parents=True)
-    for name in ("notify.example.toml", "smtp.secret.example"):
+    for name in ("notify.example.toml", "smtp.secret.example", "vms.example.txt"):
         shutil.copy(ROOT / "shared" / "examples" / name, folder / name)
     git(tmp_path, "add", "-f", "shared")
     git(tmp_path, "commit", "-q", "-m", "a")
@@ -1191,3 +1199,12 @@ def test_push_check_allows_only_clean_examples(
     leaked = git(tmp_path, "rev-parse", "HEAD")
     (problem,) = check_private.problems(leaked)
     assert "smtp.secret.example" in problem and "CHANGE-ME" in problem
+    listed = folder / "vms.example.txt"
+    listed.write_text(
+        listed.read_text(encoding="utf-8").replace("192.0.2.11", "10.20.30.40"),
+        encoding="utf-8",
+    )
+    git(tmp_path, "add", "-f", "shared")
+    git(tmp_path, "commit", "-q", "-m", "c")
+    (problem,) = check_private.problems(git(tmp_path, "rev-parse", "HEAD"))
+    assert "vms.example.txt" in problem and "문서용" in problem

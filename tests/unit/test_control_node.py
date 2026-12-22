@@ -1,9 +1,10 @@
 """관제 노드가 Windows든 Linux든 돌아가는지 보는 시험."""
 
 import os
+import re
 import shlex
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from kisa_secmatch.notify import command
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS = ROOT / "shared/examples/windows.tsv"
+CRON = re.compile(r"\d+ \d+ \* \* \* ")
 
 
 # 이 컴퓨터 수집
@@ -274,19 +276,43 @@ def test_busy_run_is_logged(tmp_path: Path) -> None:
 
 def test_linux_schedule_catches_up_missed_runs(tmp_path: Path) -> None:
     lines = "\n".join(command.schedule_lines(tmp_path, "/srv/50%/servers", "linux"))
-    assert "Persistent=true" in lines and "OnCalendar=*-*-* 09:00:00" in lines
+    assert "Persistent=true" in lines
+    # 클라우드 이미지는 시간대가 UTC라 시간대를 적지 않으면 한국 시각 18:00에 돈다.
+    assert "OnCalendar=*-*-* 09:00:00 Asia/Seoul" in lines
     assert "systemctl --user enable --now kisa-secmatch.timer" in lines
     assert "loginctl enable-linger" in lines
     # systemd는 %를 %%로, cron은 \\%로 적어야 한다.
     service = next(line for line in lines.splitlines() if line.startswith("ExecStart="))
     assert "/srv/50%%/servers" in service
-    cron = next(line for line in lines.splitlines() if line.startswith("0 9 * * * "))
+    cron = next(line for line in lines.splitlines() if CRON.match(line))
     assert "/srv/50\\%/servers" in cron
 
 
 def test_windows_schedule_catches_up_missed_runs(tmp_path: Path) -> None:
     lines = "\n".join(command.schedule_lines(tmp_path, "C:\\kisa\\servers", "win32"))
     assert "-StartWhenAvailable" in lines and "Register-ScheduledTask" in lines
+    assert "$trigger.StartBoundary = '2026-01-01T00:00:00Z'" in lines
+
+
+@pytest.mark.parametrize(
+    ("zone", "expected"),
+    [(UTC, "0 0 * * * "), (timezone(timedelta(hours=9)), "0 9 * * * ")],
+)
+def test_cron_runs_at_nine_korean_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, zone: timezone, expected: str
+) -> None:
+    monkeypatch.setattr(
+        command,
+        "local_nine",
+        lambda: datetime(2026, 12, 22, 0, tzinfo=UTC).astimezone(zone),
+    )
+    lines = command.schedule_lines(tmp_path, "/srv/servers", "linux")
+    assert any(line.startswith(expected) for line in lines)
+
+
+def test_schedule_can_check_uploads(tmp_path: Path) -> None:
+    lines = "\n".join(command.schedule_lines(tmp_path, "", "linux", "/srv/kisa-upload"))
+    assert "--uploads /srv/kisa-upload" in lines and "--inventory" not in lines
 
 
 def test_schedule_command_does_not_touch_data(
@@ -318,9 +344,9 @@ STRANGE = '/srv/a b/it\'s "q" $(id) `id` 50% \\x'
 
 def test_cron_line_keeps_paths_as_given(tmp_path: Path) -> None:
     lines = command.schedule_lines(tmp_path, STRANGE, "linux")
-    cron = next(line for line in lines if line.startswith("0 9 * * * "))
+    cron = next(line for line in lines if CRON.match(line))
     # cron은 \%의 \를 지우고 셸에 넘긴다.
-    words = shlex.split(cron.removeprefix("0 9 * * * ").replace("\\%", "%"))
+    words = shlex.split(CRON.sub("", cron).replace("\\%", "%"))
     assert words[words.index("--inventory") + 1] == STRANGE
 
 

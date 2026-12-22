@@ -24,6 +24,11 @@ class Loaded:
     # 결과에 보여 줄 이름. 파일 이름이 겹치면 위 폴더 이름을 붙인다.
     name: str
     inventory: Inventory
+    # 관제 노드에 올라온 결과면 관제 노드가 정한 VM 이름. 수집 결과의 컴퓨터 이름보다
+    # 먼저 쓴다.
+    server: str = ""
+    # 결과는 읽었지만 알려야 할 것(오래 올라오지 않음 등)
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -41,11 +46,18 @@ class Checked:
 
     source: str
     result: Result
+    server: str = ""
+    notes: tuple[str, ...] = ()
 
 
 def host_name(inventory: Inventory) -> str:
     """결과에 보여 줄 컴퓨터 이름. 비어 있으면 링크를 누를 수 없어 대신 적는다."""
     return inventory.host or _NO_NAME
+
+
+def server_name(item: Checked) -> str:
+    """결과에 보여 줄 서버 이름. 관제 노드가 정한 VM 이름이 있으면 그것을 쓴다."""
+    return item.server or host_name(item.result.inventory)
 
 
 def find_files(paths: Iterable[Path]) -> list[Path]:
@@ -154,8 +166,9 @@ def scan_all(
     checked = []
     for number, item in enumerate(loaded, 1):
         if many:
-            name = host_name(item.inventory)
+            name = item.server or host_name(item.inventory)
             progress(f"[{number}/{len(loaded)}] {name} ({item.name})")
         scanner = Scanner(fetcher, indented, judge)
-        checked.append(Checked(item.name, scanner.judge(item.inventory, sources)))
+        result = scanner.judge(item.inventory, sources)
+        checked.append(Checked(item.name, result, item.server, item.notes))
     return checked

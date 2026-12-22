@@ -5,7 +5,7 @@ import shlex
 import shutil
 import subprocess  # noqa: S404 - 명령을 실행하지 않고 따옴표 처리만 쓴다.
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 from kisa_secmatch.lock import BusyError, DataLock, FolderError
@@ -122,6 +122,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     scheduled.add_argument("--inventory", metavar="폴더", help="점검할 수집 결과 폴더")
     scheduled.add_argument(
+        "--uploads", metavar="폴더", help="VM이 올린 결과의 폴더 (upload 명령으로 준비)"
+    )
+    scheduled.add_argument(
         "--for",
         dest="system",
         choices=["windows", "linux"],
@@ -181,7 +184,8 @@ def _setup(args: argparse.Namespace, data: Path) -> int:
     say("")
     say(
         "정기 실행 등록 방법은 "
-        "kisa-secmatch notify schedule --inventory 수집결과폴더 로 볼 수 있습니다."
+        "kisa-secmatch notify schedule --inventory 수집결과폴더 (VM이 올린 결과면 "
+        "--uploads 폴더) 로 볼 수 있습니다."
     )
     return 0
 
@@ -190,9 +194,12 @@ def _schedule(args: argparse.Namespace, data: Path) -> int:
     inventory = (
         str(Path(args.inventory).resolve()) if args.inventory else PLACEHOLDER_FOLDER
     )
+    if args.uploads and not args.inventory:
+        inventory = ""
+    uploads = str(Path(args.uploads).resolve()) if args.uploads else ""
     system = {"windows": "win32", "linux": "linux"}.get(args.system, sys.platform)
     try:
-        lines = schedule_lines(data, inventory, system)
+        lines = schedule_lines(data, inventory, system, uploads)
     except ValueError as error:
         say(f"오류: {error}", error=True)
         return 1
@@ -203,30 +210,35 @@ def _schedule(args: argparse.Namespace, data: Path) -> int:
 
 
 PLACEHOLDER_FOLDER = "<수집 결과 폴더>"
+_KST = timezone(timedelta(hours=9))
+
+
+def local_nine() -> datetime:
+    """한국 시각 09:00을 이 컴퓨터의 시각으로 바꾼다. cron은 이 컴퓨터의 시간대를 따른다."""
+    today = datetime.now(_KST).replace(hour=9, minute=0, second=0, microsecond=0)
+    return today.astimezone()
 
 
 def schedule_lines(
-    data: Path, inventory: str = PLACEHOLDER_FOLDER, system: str = sys.platform
+    data: Path,
+    inventory: str = PLACEHOLDER_FOLDER,
+    system: str = sys.platform,
+    uploads: str = "",
 ) -> list[str]:
     """정기 실행 등록 방법. 현재 폴더가 달라지므로 모두 절대 경로로 적는다.
 
     Windows는 작업 스케줄러, Linux는 systemd 타이머(권장)와 cron이다. 둘 다 컴퓨터가
     꺼져 있어 놓친 실행을 켜졌을 때 돌리는 설정을 넣는다(cron은 돌리지 않는다).
-    경로에 공백, 따옴표, $, % 같은 글자가 있어도 그대로 전달되게 적는다.
+    경로에 공백, 따옴표, $, % 같은 글자가 있어도 그대로 전달되게 적는다. 실행 시각은
+    컴퓨터의 시간대와 관계없이 한국 시각 09:00이다(클라우드 이미지는 기본이 UTC).
     """
     uv = shutil.which("uv") or "uv"
-    words = [
-        "run",
-        "--project",
-        str(_PROJECT),
-        "kisa-secmatch",
-        "--inventory",
-        inventory,
-        "--data",
-        str(data),
-        "--notify",
-        "--no-open",
-    ]
+    words = ["run", "--project", str(_PROJECT), "kisa-secmatch"]
+    if inventory:
+        words += ["--inventory", inventory]
+    if uploads:
+        words += ["--uploads", uploads]
+    words += ["--data", str(data), "--notify", "--no-open"]
     if any("\n" in word or "\r" in word for word in [uv, *words]):
         raise ValueError("줄바꿈이 든 경로는 정기 실행에 쓸 수 없습니다")
     environment = (
@@ -238,10 +250,12 @@ def schedule_lines(
         execute = uv.replace("'", "''")
         argument = subprocess.list2cmdline(words).replace("'", "''")
         return [
-            "Windows PowerShell (매일 09:00, 본인 계정으로 등록):",
+            "Windows PowerShell (매일 한국 시각 09:00, 본인 계정으로 등록):",
             f"$action = New-ScheduledTaskAction -Execute '{execute}' "
             f"-Argument '{argument}'",
             "$trigger = New-ScheduledTaskTrigger -Daily -At 9am",
+            # UTC로 적으면 컴퓨터의 시간대와 관계없이 한국 시각 09:00에 돈다.
+            "$trigger.StartBoundary = '2026-01-01T00:00:00Z'",
             # PC가 꺼져 있어 놓친 실행은 켜졌을 때 돌린다.
             "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable",
             'Register-ScheduledTask -TaskName "kisa-secmatch" -Action $action '
@@ -253,8 +267,10 @@ def schedule_lines(
     # cron은 %를 줄바꿈으로 읽으므로 \%로 적는다(cron이 \를 지우고 셸에 넘긴다).
     cron = " ".join(shlex.quote(word) for word in [uv, *words]).replace("%", "\\%")
     units = "~/.config/systemd/user"
+    nine = local_nine()
     return [
-        "Linux systemd 타이머 (권장, 매일 09:00, 꺼져 있어 놓친 실행은 켜졌을 때 돎):",
+        "Linux systemd 타이머 (권장, 매일 한국 시각 09:00, 꺼져 있어 놓친 실행은 켜졌을 "
+        "때 돎):",
         f"mkdir -p {units}",
         f"cat > {units}/kisa-secmatch.service <<'EOF'",
         "[Unit]",
@@ -265,9 +281,9 @@ def schedule_lines(
         "EOF",
         f"cat > {units}/kisa-secmatch.timer <<'EOF'",
         "[Unit]",
-        "Description=KISA-secmatch 매일 09:00",
+        "Description=KISA-secmatch 매일 한국 시각 09:00",
         "[Timer]",
-        "OnCalendar=*-*-* 09:00:00",
+        "OnCalendar=*-*-* 09:00:00 Asia/Seoul",
         "Persistent=true",
         "[Install]",
         "WantedBy=timers.target",
@@ -276,8 +292,10 @@ def schedule_lines(
         "systemctl --user enable --now kisa-secmatch.timer",
         'loginctl enable-linger "$USER"   # 로그아웃한 동안에도 돌게',
         "",
-        "또는 cron (crontab -e, 꺼져 있던 동안의 실행은 다시 돌리지 않음):",
-        f"0 9 * * * {cron}",
+        "또는 cron (crontab -e, 꺼져 있던 동안의 실행은 다시 돌리지 않음). cron은 이 "
+        f"컴퓨터의 시간대를 따르므로 한국 시각 09:00을 이 컴퓨터 시각 "
+        f"{nine:%H:%M}으로 적었습니다. 시간대를 바꾸면 고치세요:",
+        f"{nine.minute} {nine.hour} * * * {cron}",
         "",
         environment,
         "사내 프록시가 필요하면 service 파일의 [Service] 아래에 "
