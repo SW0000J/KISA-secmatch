@@ -32,6 +32,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "collector/linux"
+SOURCE = Path(__file__).resolve().parents[2] / "src"
 _DEB = "systemd systemd-sysv dbus libpam-systemd openssh-server openssh-client cron iproute2 procps"
 _RPM = "systemd openssh-server openssh-clients polkit cronie procps-ng iproute shadow-utils"
 # 실제 서버처럼 systemd, sshd, cron, polkit이 돈다.
@@ -45,7 +46,11 @@ IMAGES = {
     ),
     "rocky9": (RPM["rocky 9"], DNF.format(_RPM) + " && systemctl enable sshd crond"),
     "ubuntu2204": (DEB["ubuntu 22.04"], APT.format(_DEB + " policykit-1")),
-    "ubuntu2404": (DEB["ubuntu 24.04"], APT.format(_DEB + " polkitd")),
+    # 관제 노드로도 쓴다. 점검 계정이 실제 도구로 읽는지 보려고 Python 의존성을 넣는다.
+    "ubuntu2404": (
+        DEB["ubuntu 24.04"],
+        APT.format(_DEB + " polkitd python3-httpx python3-jinja2"),
+    ),
     "debian12": (DEB["debian 12"], APT.format(_DEB + " polkitd")),
 }
 VMS = ["rocky8", "rocky9", "ubuntu2204", "ubuntu2404", "debian12"]
@@ -89,6 +94,7 @@ class Lab:
             "--volume", "/sys/fs/cgroup:/sys/fs/cgroup:rw",
             "--tmpfs", "/run", "--tmpfs", "/run/lock",
             "--volume", f"{SCRIPTS}:/kisa:ro",
+            "--volume", f"{SOURCE}:/src:ro",
             tag,
         )  # fmt: skip
         self.containers[role] = name
@@ -115,7 +121,7 @@ def boot(container: str) -> None:
     root(
         container,
         """
-ssh-keygen -q -t ed25519 -N '' -f /root/login
+[ -f /root/login ] || ssh-keygen -q -t ed25519 -N '' -f /root/login
 for user in sender checker; do
   install -d -o "$user" -g "$user" -m 700 "/home/$user/.ssh"
   install -o "$user" -g "$user" -m 600 /root/login.pub "/home/$user/.ssh/authorized_keys"
@@ -262,6 +268,48 @@ def test_timers_and_cron_send_by_themselves(lab: Lab) -> None:
         path = f"/srv/kisa-upload/kisa-{vm}/in/kisa-sec-inventory.tsv"
         owner = root(lab.containers[control], f"stat -c '%U %a' {path}").strip()
         assert owner == f"kisa-{vm} 640", vm
+
+    # 점검 계정은 다시 로그인하면 kisa-read 그룹으로 실제 도구가 올라온 결과를 읽는다.
+    code, out = login(
+        lab.containers[control],
+        "checker",
+        "PYTHONPATH=/src python3 -m kisa_secmatch upload list --uploads /srv/kisa-upload\n",
+    )
+    assert code == 0, out
+    for vm in VMS:
+        assert f"{vm} " in out and "정상" in out, out
+
+    # 재부팅해도 로그인하지 않은 채 타이머가 이어져 보낸다(관제 노드도 함께 재부팅).
+    addresses = {vm: lab.ip(vm) for vm in VMS}
+    for vm in VMS:
+        docker("restart", lab.containers[vm])
+    for vm in VMS:
+        boot(lab.containers[vm])
+        assert lab.ip(vm) == addresses[vm], (
+            f"{vm}: 재부팅 뒤 주소가 바뀌어 시험할 수 없음"
+        )
+        active = as_user(
+            lab.containers[vm],
+            "sender",
+            "systemctl --user is-active kisa-sec-send.timer",
+        )
+        assert active.strip() == "active", f"{vm}: {active}"
+    day3 = kst("2030-03-05 08:01")
+    for vm in VMS:
+        as_user(
+            lab.containers[vm],
+            "sender",
+            f"systemctl --user set-environment KISA_SECMATCH_TEST_NOW={day3}",
+        )
+    for vm in VMS:
+        container = lab.containers[vm]
+        wait_for(
+            lambda c=container: (
+                root(c, f"cat {STATE}/last_sent 2>/dev/null", check=False).strip()
+                == "2030-03-05"
+            ),
+            150,
+        )
 
     # cron으로 바꿔도 스스로 보낸다. systemd 타이머는 꺼진다.
     day2 = kst("2030-03-02 08:01")

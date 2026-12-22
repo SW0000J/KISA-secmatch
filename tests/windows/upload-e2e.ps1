@@ -42,8 +42,34 @@ function Invoke-Script([string]$Path, [string[]]$Arguments = @()) {
     return $result
 }
 
+# The account that runs the check is an ordinary user, not an administrator.
+$OperatorName = 'kisaop'
+$OperatorPassword = 'Op-' + [Guid]::NewGuid().ToString('N') + '!a1'
+New-LocalUser -Name $OperatorName -Password (ConvertTo-SecureString $OperatorPassword -AsPlainText -Force) -PasswordNeverExpires | Out-Null
+Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $OperatorName
+$Operator = "$env:COMPUTERNAME\$OperatorName"
+$OperatorDir = 'C:\kisa-operator'
+New-Item -ItemType Directory -Force -Path $OperatorDir | Out-Null
+& icacls.exe $OperatorDir /grant "${Operator}:(OI)(CI)M" | Out-Null
+
+# Runs a script as the operator through Task Scheduler and returns what it wrote.
+function Invoke-AsOperator([string]$Body) {
+    $script = Join-Path $OperatorDir 'check.ps1'
+    $out = Join-Path $OperatorDir 'out.txt'
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($script, $Body)
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script`""
+    Register-ScheduledTask -TaskName 'kisa-operator-check' -Action $action -User $Operator -Password $OperatorPassword -RunLevel Limited -Force | Out-Null
+    Start-ScheduledTask -TaskName 'kisa-operator-check'
+    for ($i = 0; $i -lt 60 -and -not (Test-Path -LiteralPath $out); $i++) { Start-Sleep -Seconds 2 }
+    Start-Sleep -Seconds 2
+    Unregister-ScheduledTask -TaskName 'kisa-operator-check' -Confirm:$false
+    if (-not (Test-Path -LiteralPath $out)) { throw 'the operator task wrote nothing' }
+    return [IO.File]::ReadAllText($out)
+}
+
 Write-Output '--- control node'
-Invoke-Tool @('upload', 'server', '-o', "$Work\server.ps1") | Out-Null
+Invoke-Tool @('upload', 'server', '--operator', $Operator, '-o', "$Work\server.ps1") | Out-Null
 $sshdConfig = Join-Path $env:ProgramData 'ssh\sshd_config'
 $service = Get-Service -Name sshd -ErrorAction SilentlyContinue
 if ($service -and $service.Status -eq 'Running') {
@@ -87,12 +113,15 @@ Assert-True ($line -match "^$Name 127\.0\.0\.1 ssh-ed25519 ") 'setup prints the 
 $task = Get-ScheduledTask -TaskName 'kisa-sec-send'
 Assert-True ($task.Principal.LogonType -eq 'S4U') 'task runs while logged off'
 Assert-True ($task.Settings.DisallowStartIfOnBatteries -eq $false) 'task runs on battery'
+Assert-True ($task.Triggers[0].Repetition.Interval -eq 'PT10M') 'task repeats every 10 minutes'
+$wait = ((Get-ScheduledTaskInfo -TaskName 'kisa-sec-send').NextRunTime - (Get-Date)).TotalMinutes
+Assert-True ($wait -gt 0 -and $wait -le 12.5) "task runs again within 10 minutes ($([int]$wait) min)"
 
 $refused = Invoke-Script (Join-Path $Installed 'kisa-sec-send.ps1') @('-Now')
 Assert-True ($refused.Code -eq 5) 'an unregistered PC is refused'
 
 [IO.File]::WriteAllText("$Work\vms.txt", "$line`n")
-Invoke-Tool @('upload', 'add', '--list', "$Work\vms.txt", '-o', "$Work\add.ps1") | Out-Null
+Invoke-Tool @('upload', 'add', '--list', "$Work\vms.txt", '--operator', $Operator, '-o', "$Work\add.ps1") | Out-Null
 $result = Invoke-Script "$Work\add.ps1"
 Assert-True ($result.Code -eq 0) 'add script runs'
 $user = Get-LocalUser -Name $Account
@@ -111,9 +140,17 @@ Assert-True ($sent.Code -eq 0) 'sending again replaces the file'
 Assert-True ((Get-Item -LiteralPath $File).LastWriteTimeUtc -gt $first) 'the replaced file is newer'
 $names = @(Get-ChildItem -LiteralPath $Inbox -Force | ForEach-Object { $_.Name })
 Assert-True ($names.Count -eq 1) "only the result is left in the inbox ($($names -join ', '))"
-$operator = "$env:USERDOMAIN\$env:USERNAME"
-$rights = (Get-Acl -LiteralPath $Inbox).Access | Where-Object { $_.IdentityReference.Value -eq $operator }
-Assert-True ($null -ne $rights) 'the operator may read the inbox'
+$read = Invoke-AsOperator @"
+`$lines = @()
+try { `$lines += 'read: ' + (Get-Content -LiteralPath '$File' -TotalCount 1) } catch { `$lines += 'read: denied' }
+try { [IO.File]::WriteAllText('$Inbox\x.txt', 'x'); `$lines += 'write: allowed' } catch { `$lines += 'write: denied' }
+try { [void][IO.File]::ReadAllText('C:\ProgramData\ssh\kisa-upload\$Account'); `$lines += 'key: readable' } catch { `$lines += 'key: denied' }
+`$lines | Set-Content -LiteralPath '$OperatorDir\out.txt'
+"@
+Write-Output $read
+Assert-True ($read -match "read: #format") 'the operator (not an administrator) reads the result'
+Assert-True ($read -match 'write: denied') 'the operator cannot write into the inbox'
+Assert-True ($read -match 'key: denied') 'the operator cannot read the upload keys'
 
 Write-Output '--- what the upload account cannot do'
 $slash = $Installed.Replace('\', '/')
@@ -179,6 +216,48 @@ Write-Output $listed | Out-Host
 Assert-True ($LASTEXITCODE -eq 0) 'upload list finds no problem'
 Assert-True (($listed | Out-String) -match $Name) 'upload list shows the PC'
 
+Write-Output '--- daily check on the Windows control node'
+# Register the task exactly as notify schedule shows it, with a fake uv that writes down
+# what it receives. The paths have a space and a percent sign.
+$fakeDir = Join-Path $Work 'fake uv'
+New-Item -ItemType Directory -Force -Path $fakeDir | Out-Null
+$fake = Join-Path $fakeDir 'uv.cmd'
+$argsFile = Join-Path $Work 'uv-args.txt'
+[IO.File]::WriteAllText($fake, "@echo off`r`n>`"$argsFile`" echo %*`r`n")
+$generator = @'
+import subprocess, sys
+from pathlib import Path
+from kisa_secmatch.notify import command
+command.shutil.which = lambda _: sys.argv[1]
+data = r"C:\kisa data\50%"
+lines = command.schedule_lines(Path(data), "", "win32", r"C:\ProgramData\kisa-upload")
+start = next(i for i, line in enumerate(lines) if line.startswith("Windows PowerShell"))
+print("\n".join(lines[start + 1 : lines.index("", start)]))
+words = ["run", "--project", str(command._PROJECT), "kisa-secmatch", "--uploads",
+         r"C:\ProgramData\kisa-upload", "--data", data, "--notify", "--no-open"]
+print("#EXPECTED " + subprocess.list2cmdline(words))
+'@
+[IO.File]::WriteAllText("$Work\generate.py", $generator)
+$generated = & uv run --locked python "$Work\generate.py" $fake
+$expected = ($generated | Where-Object { $_ -like '#EXPECTED *' }).Substring(10)
+[IO.File]::WriteAllText("$Work\schedule.ps1", (($generated | Where-Object { $_ -notlike '#EXPECTED *' }) -join "`r`n"))
+$result = Invoke-Script "$Work\schedule.ps1"
+Assert-True ($result.Code -eq 0) 'the daily check task is registered as shown'
+$check = Get-ScheduledTask -TaskName 'kisa-secmatch'
+Assert-True ($check.Actions[0].Execute -eq $fake) 'the task runs uv'
+Assert-True ($check.Actions[0].Arguments -eq $expected) "the task keeps the paths ($($check.Actions[0].Arguments))"
+$nine = [DateTime]::UtcNow.Date
+if ($nine -le [DateTime]::UtcNow) { $nine = $nine.AddDays(1) }
+$next = (Get-ScheduledTaskInfo -TaskName 'kisa-secmatch').NextRunTime.ToUniversalTime()
+Assert-True ([Math]::Abs(($next - $nine).TotalSeconds) -lt 2) "the check runs next at 09:00 KST ($next UTC)"
+# Run it now. Without anyone logged on, run it as S4U so that Task Scheduler starts it.
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+Set-ScheduledTask -TaskName 'kisa-secmatch' -Principal (New-ScheduledTaskPrincipal -UserId $me -LogonType S4U) | Out-Null
+Start-ScheduledTask -TaskName 'kisa-secmatch'
+for ($i = 0; $i -lt 30 -and -not (Test-Path -LiteralPath $argsFile); $i++) { Start-Sleep -Seconds 2 }
+Assert-True ((Test-Path -LiteralPath $argsFile) -and ([IO.File]::ReadAllText($argsFile).Trim() -eq $expected)) 'the task hands the paths to uv as they are'
+Unregister-ScheduledTask -TaskName 'kisa-secmatch' -Confirm:$false
+
 Write-Output '--- remove'
 Invoke-Tool @('upload', 'remove', $Name, '-o', "$Work\remove.ps1") | Out-Null
 $result = Invoke-Script "$Work\remove.ps1"
@@ -192,4 +271,5 @@ $result = Invoke-Script (Join-Path $Installed 'kisa-sec-send.ps1') @('-Uninstall
 Assert-True ($result.Code -eq 0) 'uninstall runs'
 Assert-True ($null -eq (Get-ScheduledTask -TaskName 'kisa-sec-send' -ErrorAction SilentlyContinue)) 'the task is removed'
 Assert-True (-not (Test-Path -LiteralPath $Installed)) 'the PC files are removed'
+Remove-LocalUser -Name $OperatorName
 Write-Output 'All Windows upload checks passed.'
