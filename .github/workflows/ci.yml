@@ -110,6 +110,23 @@ jobs:
           KISA_SEC_UPLOAD: "1"
           KISA_SEC_SYSTEMD: "1"
 
+  upload-systemd:
+    name: 전달 시험 (systemd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # systemd가 도는 컨테이너(Rocky 8·9, Ubuntu 22.04·24.04, Debian 12)에서 일반
+      # 계정으로 설정한 뒤 타이머와 cron이 스스로 보내는지 본다.
+      - run: uv run --locked pytest tests/integration/test_upload_systemd.py
+        env:
+          KISA_SEC_UPLOAD: "1"
+
   upload-windows:
     name: 전달 시험 (Windows)
     runs-on: windows-latest
