@@ -57,22 +57,22 @@ function Exit-WithError([int]$Code, [string]$Message) {
 # The paths go inside quotes in the ssh settings and the sftp command file.
 if ($Folder.Contains('"')) { Exit-WithError $ExitConfig 'The folder path contains a double quote.' }
 
-function Test-Fits([string]$Pattern, [string]$Text) {
+function Test-Pattern([string]$Pattern, [string]$Text) {
     return ($Text -notmatch "[`r`n]") -and ($Text -cmatch "^(?:$Pattern)$")
 }
 
 function Test-Name([string]$Text) {
     # The control node's groups are kisa-read and kisa-upload.
-    return (Test-Fits '[a-z][a-z0-9-]{0,14}' $Text) -and ($Text -ne 'read') -and ($Text -ne 'upload')
+    return (Test-Pattern '[a-z][a-z0-9-]{0,14}' $Text) -and ($Text -ne 'read') -and ($Text -ne 'upload')
 }
 
 function Test-Address([string]$Text) {
     # A name could resolve to IPv4 or IPv6 and miss the address limit (from=) on the node.
-    return (Test-Fits '[0-9A-Fa-f:.]{2,45}' $Text) -and ($Text -match '[.:]')
+    return (Test-Pattern '[0-9A-Fa-f:.]{2,45}' $Text) -and ($Text -match '[.:]')
 }
 
 function Test-HostKey([string]$Text) {
-    return Test-Fits '(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]{40,1000}={0,3}' $Text
+    return Test-Pattern '(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]{40,1000}={0,3}' $Text
 }
 
 function Get-Epoch {
@@ -140,7 +140,7 @@ function Read-SendConfig {
         $values[$parts[0]] = $parts[1]
     }
     if (-not (Test-Address $values.host)) { Exit-WithError $ExitConfig "Bad host in $path" }
-    if (-not (Test-Fits '[0-9]{1,5}' $values.port) -or [int]$values.port -lt 1 -or [int]$values.port -gt 65535) { Exit-WithError $ExitConfig "Bad port in $path" }
+    if (-not (Test-Pattern '[0-9]{1,5}' $values.port) -or [int]$values.port -lt 1 -or [int]$values.port -gt 65535) { Exit-WithError $ExitConfig "Bad port in $path" }
     if (-not (Test-Name $values.name)) { Exit-WithError $ExitConfig "Bad name in $path" }
     foreach ($file in 'upload_key', 'known_hosts') {
         if (-not (Test-Path -LiteralPath (Join-Path $Folder $file))) { Exit-WithError $ExitConfig "Missing $file. Run -Setup again." }
@@ -181,7 +181,7 @@ function Get-SshConfig($Settings) {
     return ($lines -join "`n") + "`n"
 }
 
-function Write-Log([long]$Epoch, [string]$Text) {
+function Add-SendLog([long]$Epoch, [string]$Text) {
     $path = Join-Path $Folder 'send.log'
     $stamp = (Get-Korean $Epoch).ToString('yyyy-MM-ddTHH:mm:ss') + '+09:00'
     [IO.File]::AppendAllText($path, "$stamp $Text`n", (New-Object Text.UTF8Encoding $false))
@@ -193,7 +193,7 @@ function Write-Log([long]$Epoch, [string]$Text) {
 
 function Exit-Failed([int]$Code, [long]$Epoch, [int]$Delay, [string]$Reason) {
     Write-Text (Join-Path $Folder 'next_try') ([string]($Epoch + $Delay))
-    Write-Log $Epoch "failed ($Code): $Reason"
+    Add-SendLog $Epoch "failed ($Code): $Reason"
     Exit-WithError $Code "Failed: $Reason"
 }
 
@@ -245,7 +245,7 @@ function Invoke-Send([bool]$Scheduled) {
     if ($sent.Code -eq 0) {
         Write-Text (Join-Path $Folder 'last_sent') $today
         Remove-Item -LiteralPath (Join-Path $Folder 'next_try') -Force -ErrorAction SilentlyContinue
-        Write-Log $epoch "sent to $($settings.host)"
+        Add-SendLog $epoch "sent to $($settings.host)"
         Write-Output "Sent to $($settings.host)."
         $lock.Dispose()
         exit 0
@@ -305,7 +305,7 @@ function Install-Task {
     }
 }
 
-function Invoke-Setup {
+function Invoke-Setup([string]$Server, [string]$HostKey, [int]$Port, [string]$Name, [string]$Schedule, [bool]$NewKey) {
     if (-not (Test-Address $Server)) { Exit-WithError $ExitConfig 'CONTROL_IP must be an IP address.' }
     if ($Port -lt 1 -or $Port -gt 65535) { Exit-WithError $ExitConfig 'Bad port.' }
     if (-not (Test-HostKey $HostKey)) { Exit-WithError $ExitConfig 'Bad -HostKey. Copy it from: kisa-secmatch upload hostkey' }
@@ -403,7 +403,7 @@ function Invoke-Uninstall {
     if ($name) { Write-Output "On the control node, run: kisa-secmatch upload remove $name" }
 }
 
-if ($Setup) { Invoke-Setup }
+if ($Setup) { Invoke-Setup -Server $Server -HostKey $HostKey -Port $Port -Name $Name -Schedule $Schedule -NewKey $NewKey.IsPresent }
 elseif ($Status) { Show-Status }
 elseif ($Uninstall) { Invoke-Uninstall }
 elseif ($Now) { Invoke-Send $false }
