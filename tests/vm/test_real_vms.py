@@ -233,6 +233,9 @@ def control(machines: dict[str, Machine]) -> Machine:
     """SELinux가 켜진 Rocky 9를 도구가 만든 스크립트로 관제 노드로 만든다."""
     found = machines["rocky9"]
     assert found.root("getenforce").strip() == "Enforcing"
+    # 거부 기록이 없다는 결과를 믿으려면 감사 기록이 실제로 남고 있어야 한다.
+    assert found.root("systemctl is-active auditd").strip() == "active"
+    assert found.root("test -s /var/log/audit/audit.log && echo yes").strip() == "yes"
     out = found.root(scripts.server_script("checker"))
     assert "The control node is ready." in out
     assert "Reload sshd yourself" not in out
@@ -296,6 +299,14 @@ def test_upload_works_with_selinux_enforcing(
     found = denials(control)
     print("SELinux 거부 기록:", found or "없음")
     assert found == ""
+    # sshd가 SELinux의 제한을 받는 채로 돌았는지와, 올라온 파일의 문맥을 남긴다.
+    domain = control.root("ps -eZ | grep -w sshd | head -n 1")
+    print("sshd:", domain.strip())
+    assert ":sshd_t:" in domain
+    print(
+        control.root(f"ls -Zd /srv/kisa-upload /srv/kisa-upload/kisa-runner/in {path}")
+    )
+    print(control.root("ls -Z /etc/ssh/kisa-upload"))
 
 
 def test_upload_account_is_still_confined_with_selinux(control: Machine) -> None:
