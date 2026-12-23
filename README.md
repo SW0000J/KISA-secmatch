@@ -9,6 +9,7 @@ KISA 보안공지에 나온 취약점이 내 컴퓨터에 설치된 소프트웨
 | 이 컴퓨터 한 대만 점검 | [빠른 시작](#빠른-시작) |
 | Linux 서버를 점검 | [서버 한 대](#서버-한-대), [guide/linux.md](guide/linux.md) |
 | 서버와 PC 여러 대를 한 화면에 | [여러 대](#여러-대) |
+| 실제 서버에 처음 적용 | [guide/deploy.md](guide/deploy.md) (순서대로 따라 하는 점검표) |
 | VM이 매일 스스로 결과를 올리게 | [VM이 결과를 올리게 하기](#vm이-결과를-올리게-하기), [guide/upload.md](guide/upload.md) |
 | 새 취약점을 메일로 받기 | [알림](#알림), [guide/notify.md](guide/notify.md) |
 | 결과 화면의 판정 뜻 | [결과 읽는 법](#결과-읽는-법), [guide/results.md](guide/results.md) |
@@ -229,6 +230,7 @@ Windows에서 비교하는 제품과 지원이 끝난 Windows의 처리는 [guid
 
 | 문서 | 내용 |
 |---|---|
+| [guide/deploy.md](guide/deploy.md) | 실제 서버에 적용하는 순서, 단계별 확인, 되돌리기 |
 | [guide/linux.md](guide/linux.md) | Linux 서버 점검, Grype, 배포판별 판정 |
 | [guide/upload.md](guide/upload.md) | VM이 결과를 올리게 하는 순서, 재시도, 관제 노드에서 바뀌는 것 |
 | [guide/notify.md](guide/notify.md) | 메일 설정, 메일을 보내는 때, 정기 점검 등록 |
