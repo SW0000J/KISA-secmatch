@@ -7,7 +7,7 @@ VM과 PC가 매일 수집 결과를 관제 노드에 SFTP로 올립니다. 관�
 - VM은 처음 접속할 때 묻지 않고, 관제 노드에서 받은 호스트 키와 맞을 때만 보냅니다.
 - 도구는 관제 노드와 VM에서 실행할 명령과 스크립트를 보여 주기만 합니다. 시스템은 내용을 확인한 뒤 직접 바꿉니다.
 
-보내는 쪽은 `sftp`만 있으면 되고 root나 관리자 권한이 필요 없습니다. Linux는 openssh-client(Rocky, CentOS는 openssh-clients) 패키지, Windows는 기본으로 들어 있는 `sftp.exe`를 씁니다. 관제 노드에는 OpenSSH 서버가 필요하며, Linux를 권장합니다. 확인한 OS와 버전은 [지원 OS](../README.md#지원-os)에 있습니다.
+보내는 쪽은 `sftp`만 있으면 되고 root나 관리자 권한이 필요 없습니다. Linux는 openssh-client(Rocky, CentOS는 openssh-clients) 패키지, Windows는 기본으로 들어 있는 `sftp.exe`를 씁니다. 관제 노드에는 OpenSSH 서버가 필요하며, Linux를 권장합니다. 확인한 OS와 버전은 [지원 OS](os.md)에 있습니다.
 
 ## 순서
 

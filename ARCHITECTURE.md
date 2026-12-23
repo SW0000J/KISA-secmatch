@@ -6,26 +6,9 @@
 
 ## 한눈에 보기
 
-```text
-[보내는 쪽: VM, PC]
-  kisa-sec-send        10분마다 실행, 하루 한 번 보냄
-  kisa-sec-collect     설치 목록 수집 (send가 부름)
-        |
-        |  SFTP
-        v
-[관제 노드]
-  업로드 폴더          VM마다 계정 하나
-        |
-        v
-  kisa-secmatch 점검   읽기 -> 받기 -> 판정 (자기 자신도 점검)
-        ^
-        |  받기
-        +---- [바깥] KISA 공지, KNVD, CVE 원본, Microsoft 자료, Grype 자료
-        |
-        v
-  report.html          결과 화면, 실행 기록
-  알림 (--notify)  ---> [바깥] 메일 서버 (SMTP)
-```
+<p align="center"><img src="guide/images/overview.svg" alt="VM과 PC가 설치 목록을 관제 노드에 올리고 관제 노드가 판정해 결과 화면과 메일을 만드는 전체 구조" width="760"></p>
+
+파란 상자가 이 저장소의 실행 파일이고, 화살표는 연결을 시작하는 방향입니다. 관제 노드에서 VM으로 가는 화살표는 없습니다.
 
 보내는 쪽에는 Python이 없습니다. 셸 스크립트(Linux)와 PowerShell 스크립트(Windows)가 설치 목록을 [정해진 형식](shared/INVENTORY-FORMAT.md)의 파일로 만들어 올립니다. 판정은 모두 관제 노드의 Python 코드가 합니다.
 
@@ -168,12 +151,16 @@ flowchart TD
 
 ### Python이 아닌 것
 
+<p align="center"><img src="guide/images/places.svg" alt="collector 폴더는 VM과 PC에, src 폴더는 관제 노드에 놓이고 문서와 시험은 설치하지 않는다는 그림" width="760"></p>
+
 | 경로 | 하는 일 |
 |---|---|
 | `collector/linux/` | 수집과 보내기 (POSIX sh). root가 필요 없음 |
 | `collector/windows/` | 수집과 보내기 (Windows PowerShell 5.1). 관리자 권한이 필요 없음 |
 | `shared/` | 수집 결과 형식 문서와 예시 설정 |
 | `guide/` | 쓰는 사람을 위한 자세한 설명과 적용 점검표 |
+| `guide/images/` | 문서에 넣는 그림. `scripts/make_figures.py`가 만듦 |
+| `scripts/make_figures.py` | 그림을 만드는 스크립트. 그림은 손으로 고치지 않음 |
 | `scripts/check_private.py` | 올리면 안 되는 파일을 커밋과 push에서 막는 검사 |
 | `tests/unit/` | Docker 없이 도는 시험 |
 | `tests/integration/` | 실제 배포판 컨테이너에서 도는 시험 |
@@ -186,7 +173,9 @@ flowchart TD
 
 | 문서 | 읽는 사람 | 내용 | 지키는 시험 |
 |---|---|---|---|
-| `README.md` | 처음 보는 사람 | 무엇을 하는 도구인지, 구조, 빠른 시작, 지원 OS, 기능별 사용법 | `test_guides.py` |
+| `README.md` | 처음 보는 사람 | 구조 그림, 주요 기능, 빠른 시작, 하려는 일별 안내, 지원 OS 요약 | `test_guides.py`, `test_figures.py` |
+| `guide/cli.md`, `guide/os.md` | 옵션이나 지원 범위를 찾는 사람 | 옵션과 종료 코드, 지원 OS 전체 표 | `test_guides.py` |
+| `guide/images/*.svg` | 모두 | 전체 구조, 판정 경로, 폴더가 놓이는 곳 | `test_figures.py` |
 | `guide/deploy.md` | 실제 서버에 적용하는 사람 | 순서대로 따라 하는 점검표, 단계별 확인, 되돌리기 | `test_guides.py` |
 | `guide/update.md` | 새 버전으로 올리는 사람 | 관제 노드와 VM의 스크립트를 올리는 순서, 되돌리기 | `test_guides.py` |
 | `CHANGELOG.md` | 올릴지 정하는 사람 | 버전마다 바뀐 것과 업데이트할 때 할 일 | `test_version.py` |
@@ -197,6 +186,7 @@ flowchart TD
 
 - `test_guides.py`는 문서에 적은 `uv run kisa-secmatch ...` 명령을 실제 인자 해석기에 넣어 보고, 점검표가 적은 출력 문구와 경로가 코드에 있는지, 문서 사이의 링크와 앵커가 맞는지, 문서용 주소만 쓰는지 확인합니다.
 - `test_architecture.py`는 이 문서의 층 표, 코드 지도, 의존 목록, 진입점을 실제 코드와 비교합니다.
+- `test_figures.py`는 저장된 그림이 스크립트로 다시 만든 것과 같은지, 그림에 적힌 파일, 옵션, 결과 이름이 실제로 있는지 확인합니다.
 
 ## 의존 목록
 
@@ -251,6 +241,10 @@ versions --> (없음)
 <!-- 의존 목록 끝 -->
 
 ## 호출 순서
+
+<p align="center"><img src="guide/images/judging.svg" alt="설치 목록 한 대를 Microsoft 제품, 일반 프로그램, Linux 패키지의 세 경로로 판정해 한 화면에 모으는 그림" width="760"></p>
+
+판정 경로는 셋이고 결과 화면은 하나입니다. 같은 프로그램이라도 운영체제와 받은 곳에 따라 수정된 버전 번호가 달라서 경로를 나눕니다.
 
 ### 점검 (`kisa-secmatch --uploads 폴더 --notify`)
 
@@ -369,6 +363,7 @@ notify.deliver
 | 버전을 올림 | `CHANGELOG.md`에 절을 쓰고 `cz bump`. 버전을 적어 둔 곳(Python 코드, 스크립트 네 개, 예시 세 개, 잠금 파일)이 같은지 `test_version.py`가 확인 ([CONTRIBUTING.md](CONTRIBUTING.md)의 "버전") |
 | 옛 수집 스크립트의 결과가 틀리는 버그를 고침 | `upload/__init__.py`의 `MIN_COLLECTOR`를 올리고 `CHANGELOG.md`에 적음 |
 | 명령이나 옵션의 이름을 바꿈 | `README.md`, `guide/`의 명령 (`test_guides.py`가 확인) |
-| 화면에 나오는 문구나 종료 코드를 바꿈 | `guide/deploy.md`의 "기대하는 결과", `README.md`의 종료 코드 표 |
+| 화면에 나오는 문구나 종료 코드를 바꿈 | `guide/deploy.md`의 "기대하는 결과", `guide/cli.md`의 종료 코드 표 |
 | 적용 순서가 달라지는 기능을 더함 | `guide/deploy.md`의 단계와 되돌리기 표 |
-| 지원 OS를 더함 | `README.md`의 지원 OS 표와 그 시험 |
+| 지원 OS를 더함 | `guide/os.md`의 전체 표, `README.md`의 요약 표, 그 시험 |
+| 구조나 판정 경로가 바뀜 | `scripts/make_figures.py`를 고쳐 그림을 다시 만듦 |
