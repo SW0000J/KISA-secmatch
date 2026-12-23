@@ -123,7 +123,7 @@ def test_run_log_keeps_output_and_errors(
     (path,) = (tmp_path / runlog.LOGS).glob("*.log")
     text = path.read_text(encoding="utf-8")
     for expected in (
-        "kisa-secmatch --notify",
+        " --notify (",
         "화면에도 나옴",
         "오류 출력",
         "기록에만",

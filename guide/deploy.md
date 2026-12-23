@@ -187,6 +187,8 @@ systemctl --user list-timers kisa-secmatch.timer
 | 마지막 메일 뒤 7일 | 주간 확인 메일이 옴 |
 | `upload list` | `주의`나 `문제`가 없음. 3일 넘게 끊기면 `주의`로 나오고 메일로도 알림 |
 
+적용이 끝난 뒤 새 버전으로 올리는 순서는 [update.md](update.md)에 있습니다. 적용한 버전은 `uv run kisa-secmatch --version`으로 확인해 적어 두세요.
+
 ## 실제 서버에서만 알 수 있는 것
 
 이 도구의 자동 시험은 컨테이너와 GitHub의 머신, 그리고 GitHub 머신 안에 띄운 가상 머신 두 대(SELinux가 켜진 Rocky 9 관제 노드, CentOS 7)에서 돕니다. 아래는 실제 서버에서 처음 확인하게 되는 것입니다.

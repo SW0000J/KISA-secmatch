@@ -7,6 +7,7 @@ import webbrowser
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from kisa_secmatch import __version__
 from kisa_secmatch.batch import (
     Checked,
     Failed,
@@ -147,6 +148,9 @@ def _parser() -> argparse.ArgumentParser:
             "알림 메일 설정: kisa-secmatch notify --help / "
             "VM이 결과를 올리게 하는 설정: kisa-secmatch upload --help"
         ),
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"kisa-secmatch {__version__}"
     )
     parser.add_argument(
         "--inventory",

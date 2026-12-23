@@ -9,7 +9,7 @@
 | 행 | 열 |
 |---|---|
 | `#format` | 형식 버전 |
-| `#collector` | 수집기 버전 |
+| `#collector` | 수집 스크립트의 버전(`0.1.0`). 관제 노드가 VM마다 보여 준다. 없거나 형식이 달라도 결과는 읽는다 |
 | `#host` | 컴퓨터 이름, 수집 시각(UTC) |
 | `os` (Windows) | `windows`, 표시 버전(26H2), 빌드.UBR, 설치 종류(Client, Server), 아키텍처, 제품 이름 |
 | `os` (Linux) | `linux`, 배포판(`ubuntu`, `rocky`), 배포판 버전, 실행 중인 커널, 아키텍처, 배포판 이름 |

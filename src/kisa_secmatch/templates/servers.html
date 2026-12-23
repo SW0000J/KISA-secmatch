@@ -41,7 +41,7 @@
 <td>{% if host.affected %}<b class="hot">{{ host.affected|length }}개 제품</b>{% else %}없음{% endif %}</td>
 <td>{{ host.waiting|length }}개</td>
 <td>{{ host.check|length }}개{% if host.result.coverage.errors %}<br><span class="hot">빠진 자료 있음</span>{% endif %}</td>
-<td>{{ host.collected }}{% if host.stale %}<br><span class="hot">{{ stale_days }}일보다 오래됨</span>{% endif %}</td>
+<td>{{ host.collected }}{% if host.stale %}<br><span class="hot">{{ stale_days }}일보다 오래됨</span>{% endif %}<br><span class="sub">수집 스크립트 {{ host.result.inventory.collector or "버전 모름" }}</span></td>
 </tr>
 {% endfor %}
 </table></div>

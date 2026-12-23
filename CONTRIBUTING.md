@@ -199,8 +199,16 @@ Fixes #12
 ## 9. 버전
 
 - [SemVer](https://semver.org/lang/ko/)를 따르고 `0.1.0`부터 시작한다.
-- 버전은 `pyproject.toml`에서만 관리하고, 배포할 때 `v0.1.0` 형식의 태그를 만든다.
-- 변경 내역은 GitHub Release에 적는다.
+- 버전의 기준은 `pyproject.toml`이다. 같은 값을 `src/kisa_secmatch/__init__.py`, 수집·보내는 스크립트 네 개, `shared/examples/`의 예시 세 개, `uv.lock`에도 적는다(VM에는 스크립트만 복사하므로 스크립트가 스스로 버전을 알아야 한다). 모두 같은지 `tests/unit/test_version.py`가 확인한다. **[자동]**
+- 1.0.0 전에는 가운데 자리(0.**2**.0)를 운영자가 할 일이 있는 변경(VM의 스크립트를 다시 복사, 수집 결과 형식이나 설정 변경)에, 끝자리(0.1.**1**)를 관제 노드만 올리면 되는 변경에 쓴다.
+- 변경 내역은 `CHANGELOG.md`에 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) 형식으로 직접 쓴다. 커밋 제목을 옮기지 않고, 쓰는 사람에게 무엇이 달라지는지를 적는다. 버전마다 "업데이트할 때"에 VM의 스크립트를 다시 복사해야 하는지, 수집 결과 형식 버전, 받는 가장 낮은 수집 스크립트 버전을 적는다.
+- 올리는 순서:
+  1. 브랜치에서 `CHANGELOG.md`에 새 버전의 절을 쓴다.
+  2. `uv run cz bump --files-only --yes --increment PATCH`(또는 `MINOR`)로 버전을 적어 둔 곳을 모두 고친다. 태그는 만들지 않는다. Windows에서 실행하면 작업 폴더의 `.sh` 파일 줄바꿈이 CRLF로 바뀐다(커밋되는 내용은 LF다). 커밋한 뒤 `git checkout -- collector/linux`로 다시 받거나 Linux에서 실행한다. 그대로 VM에 복사하면 `sh`가 읽지 못한다.
+  3. PR 제목을 `bump: version 0.1.0 → 0.1.1` 형식으로 올려 병합한다.
+  4. 병합한 뒤 main에서 `git tag -a v0.1.1 -m v0.1.1`, `git push origin v0.1.1`, `gh release create v0.1.1`에 `CHANGELOG.md`의 그 절을 넣는다. PR을 하나의 커밋으로 합쳐 병합하므로 태그는 병합한 뒤에 만든다.
+- 첫 버전 `v0.1.0`의 태그와 릴리스는 버전 표시를 넣은 PR을 병합한 뒤 4번과 같은 방법으로 만든다.
+- 운영자가 올리는 순서는 [guide/update.md](guide/update.md)에 있다.
 
 ## 10. 올리면 안 되는 것
 

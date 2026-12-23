@@ -128,6 +128,10 @@ Assert-True ($wait -gt 0 -and $wait -le 12.5) "task runs again within 10 minutes
 
 $refused = Invoke-Script (Join-Path $Installed 'kisa-sec-send.ps1') @('-Now')
 Assert-True ($refused.Code -eq 5) 'an unregistered PC is refused'
+$status = Invoke-Script (Join-Path $Installed 'kisa-sec-send.ps1') @('-Status')
+Assert-True ($status.Text -match '(?m)^Version: \d+\.\d+\.\d+\s*$') 'status shows the script version'
+$collectorLine = (Get-Content -LiteralPath (Join-Path $Root 'collector\windows\kisa-sec-collect.ps1') | Where-Object { $_ -match '^\$CollectorVersion' } | Select-Object -First 1)
+Assert-True ($collectorLine -match "'([0-9.]+)'" -and $status.Text -match "Version: $([regex]::Escape($Matches[1]))") 'send and collect scripts have the same version'
 
 [IO.File]::WriteAllText("$Work\vms.txt", "$line`n")
 Invoke-Tool @('upload', 'add', '--list', "$Work\vms.txt", '--operator', $Operator, '-o', "$Work\add.ps1") | Out-Null

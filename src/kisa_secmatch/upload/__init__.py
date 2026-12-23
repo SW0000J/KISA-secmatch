@@ -33,6 +33,10 @@ WINDOWS_BASE = r"C:\ProgramData\kisa-upload"
 MAX_SIZE = 10 * 1024 * 1024
 # 이보다 오래 새 파일이 오지 않으면 알린다. VM은 매일 보낸다.
 STALE = timedelta(days=3)
+# 이보다 오래된 수집 스크립트의 결과는 틀리거나 빠진 것이 있어 알린다. 옛 스크립트의
+# 결과가 틀리는 수집 버그를 고친 릴리스에서만 올리고, CHANGELOG.md에 적는다. 버전이
+# 다르기만 하면 알리지 않는다(릴리스마다 모든 VM을 다시 설치하라고 하지 않으려고).
+MIN_COLLECTOR = "0.1.0"
 # 등록한 뒤 첫 업로드를 기다리는 시간. 지나도 없으면 알린다.
 GRACE = timedelta(days=1)
 # Windows 로컬 계정 이름이 20자까지라 kisa-를 붙여도 들어가게 한다.
@@ -320,9 +324,28 @@ def local_time(moment: datetime) -> str:
     return moment.astimezone(_KST).strftime("%Y-%m-%d %H:%M")
 
 
-def notes(upload: Upload, now: datetime) -> tuple[str, ...]:
+def outdated(collector: str) -> bool:
+    """수집 스크립트가 이 관제 노드가 받는 가장 낮은 버전보다 오래됐는지.
+
+    버전을 모르는 결과(직접 만든 파일 등)는 오래됐다고 보지 않는다.
+    """
+    if not collector:
+        return False
+    return _numbers(collector) < _numbers(MIN_COLLECTOR)
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def notes(upload: Upload, now: datetime, collector: str = "") -> tuple[str, ...]:
     """결과는 읽었지만 알려야 할 것. 첫 콜론 앞이 알림의 종류다(숫자는 무시)."""
     found = []
+    if outdated(collector):
+        found.append(
+            f"수집 스크립트가 오래됨: {collector} (이 관제 노드는 {MIN_COLLECTOR} "
+            "이상을 권함). VM의 스크립트를 새 버전으로 바꾸세요"
+        )
     if upload.uploaded and now - upload.uploaded > STALE:
         found.append(
             f"{STALE.days}일 넘게 새 결과가 올라오지 않음: 마지막 업로드 "
@@ -362,7 +385,7 @@ def load(base: Path, now: datetime) -> tuple[list[Loaded], list[Failed], list[Fa
                 source,
                 inventory,
                 server=upload.name,
-                notes=notes(upload, now),
+                notes=notes(upload, now, inventory.collector),
             )
         )
     return loaded, failed, pending

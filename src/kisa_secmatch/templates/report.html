@@ -2,7 +2,7 @@
 {% import "_parts.html" as parts %}
 {% block content %}
 <h1>{{ affected|length }}개 제품에 업데이트가 필요합니다</h1>
-<p class="sub">{{ result.inventory.host }} · 설치 목록 {{ collected }} · 판정 {{ created }} (한국 시간)</p>
+<p class="sub">{{ result.inventory.host }} · 설치 목록 {{ collected }} · 판정 {{ created }} (한국 시간) · 수집 스크립트 {{ result.inventory.collector or "버전 모름" }}</p>
 <p class="sub">KISA(한국인터넷진흥원)와 관련 없는 비공식 도구입니다.</p>
 
 {{ parts.sections(result, affected, waiting, check, 2) }}

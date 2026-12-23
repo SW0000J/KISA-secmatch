@@ -44,3 +44,18 @@ filterwarnings = ["error::SyntaxWarning"]
 
 [tool.commitizen]
 name = "cz_conventional_commits"
+# 버전은 이 파일의 project.version이 기준이다. cz bump가 uv.lock과 아래 파일들의 상수를
+# 함께 고친다. 변경 기록(CHANGELOG.md)은 직접 쓴다.
+version_provider = "uv"
+tag_format = "v$version"
+update_changelog_on_bump = false
+version_files = [
+    "src/kisa_secmatch/__init__.py:__version__",
+    "collector/linux/kisa-sec-collect.sh:^COLLECTOR_VERSION=",
+    "collector/linux/kisa-sec-send.sh:^VERSION=",
+    "collector/windows/kisa-sec-collect.ps1:^\\$CollectorVersion",
+    "collector/windows/kisa-sec-send.ps1:^\\$Version",
+    "shared/examples/rocky.tsv:^#collector",
+    "shared/examples/ubuntu.tsv:^#collector",
+    "shared/examples/windows.tsv:^#collector",
+]

@@ -292,11 +292,15 @@ def _list(args: argparse.Namespace) -> int:
         say(f"등록된 VM이 없습니다: {base}")
         return 0
     problems = 0
-    say(f"{'이름':<16}{'상태':<8}{'마지막 업로드':<18}{'크기':>9}  컴퓨터 이름 / 문제")
+    say(
+        f"{'이름':<16}{'상태':<8}{'마지막 업로드':<18}{'크기':>9}  {'스크립트':<10}"
+        "컴퓨터 이름 / 문제"
+    )
     for upload in uploads:
         when = local_time(upload.uploaded) if upload.uploaded else "-"
         size = f"{upload.size:,}" if upload.size is not None else "-"
         detail = upload.reason
+        collector = ""
         state = (
             "정상"
             if upload.status == OK
@@ -306,15 +310,18 @@ def _list(args: argparse.Namespace) -> int:
         )
         if upload.status == OK:
             try:
-                detail = parse_inventory(upload.text).host or "(이름 없음)"
+                inventory = parse_inventory(upload.text)
+                detail = inventory.host or "(이름 없음)"
+                collector = inventory.collector
             except InventoryError as error:
                 state, detail = "문제", f"형식 오류: {error}"
-        extra = list(notes(upload, now)) if upload.status == OK else []
+        extra = list(notes(upload, now, collector)) if upload.status == OK else []
         if extra:
             state = "주의"
         if state in ("문제", "주의"):
             problems += 1
-        say(f"{upload.name:<16}{state:<8}{when:<18}{size:>9}  {detail}")
+        version = collector or "-"
+        say(f"{upload.name:<16}{state:<8}{when:<18}{size:>9}  {version:<10}{detail}")
         for note in extra:
-            say(f"{'':<16}{'':<8}{'':<18}{'':>9}  {note}")
+            say(f"{'':<16}{'':<8}{'':<18}{'':>9}  {'':<10}{note}")
     return _EXIT_PROBLEM if problems else 0

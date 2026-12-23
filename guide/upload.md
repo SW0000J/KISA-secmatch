@@ -43,7 +43,7 @@ web01 192.0.2.10 ssh-ed25519 AAAA...
 ```shell
 uv run kisa-secmatch upload add --list data/vms.txt -o data/add.sh
 sudo sh data/add.sh
-uv run kisa-secmatch upload list      # VM마다 마지막 업로드 시각, 크기, 컴퓨터 이름, 문제
+uv run kisa-secmatch upload list      # VM마다 마지막 업로드 시각, 크기, 수집 스크립트 버전, 컴퓨터 이름, 문제
 ```
 
 등록 전에 VM이 먼저 보내 보면 거부되고 1시간 뒤 다시 보내므로, 등록하면 저절로 올라옵니다. 바로 보려면 VM에서 `--now`(Windows는 `-Now`)를 실행합니다.
