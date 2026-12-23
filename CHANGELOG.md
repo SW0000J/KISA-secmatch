@@ -32,7 +32,7 @@
 
 ### 확인한 환경
 
-[README의 지원 OS](README.md#지원-os)에 있습니다. Linux 배포판 12종의 컨테이너, GitHub의 Windows Server 2022·2025, SELinux가 켜진 Rocky 9와 CentOS 7 가상 머신에서 확인했습니다.
+[guide/os.md](guide/os.md)에 있습니다. Linux 배포판 12종의 컨테이너, GitHub의 Windows Server 2022·2025, SELinux가 켜진 Rocky 9와 CentOS 7 가상 머신에서 확인했습니다.
 
 ### 업데이트할 때
 

@@ -138,6 +138,58 @@ def test_update_guide_matches_the_scripts() -> None:
     assert "스크립트" in text_of(ROOT / "src/kisa_secmatch/upload/command.py")
 
 
+def table_rows(text: str, heading: str) -> list[list[str]]:
+    """그 글 뒤에 나오는 첫 표의 행(머리줄과 구분선 제외)."""
+    section = text.split(heading, 1)[1]
+    rows = []
+    for line in section.splitlines()[1:]:
+        if line.startswith("|"):
+            rows.append([cell.strip() for cell in line.strip("|").split("|")])
+        elif rows:
+            break
+    return [
+        row for row in rows if row[0] != "OS" and not re.fullmatch(r"[-: ]+", row[0])
+    ]
+
+
+def versions(cell: str) -> set[str]:
+    """ "Rocky 8, 9, 10"을 {"Rocky 8", "Rocky 9", "Rocky 10"}으로 푼다."""
+    found = set()
+    name = ""
+    for part in re.split(r",\s*", cell):
+        match = re.fullmatch(r"(.*?)\s*([0-9][0-9.]*)", part.strip())
+        if not match:
+            found.add(part.strip())
+            continue
+        # 이름 없이 숫자만 있으면 앞의 이름을 이어 쓴다.
+        name = match[1] or name
+        found.add(f"{name} {match[2]}")
+    return found
+
+
+def test_readme_os_summary_matches_the_full_table() -> None:
+    """README의 요약 표가 guide/os.md의 전체 표보다 더 많이 약속하지 않는다."""
+    full = {}
+    for row in table_rows(text_of(ROOT / "guide/os.md"), "| 판정 | 설치 버전을"):
+        for name in versions(row[0]):
+            full[name] = row
+    summary = table_rows(text_of(ROOT / "README.md"), "## 지원 OS")
+    assert len(summary) >= 6
+    for system, sender, control in summary:
+        for name in versions(system):
+            assert name in full, f"전체 표에 없음: {name}"
+            _, collect, send, schedule, node, _ = full[name]
+            if sender.startswith("✅") and "수집과 보내기" not in sender:
+                assert collect.startswith("✅") and send.startswith("✅"), name
+                assert schedule.startswith("✅"), name
+            if "cron" in sender:
+                assert "cron" in schedule, name
+            number = name.rsplit(" ", 1)[1]
+            if control.startswith("✅") and (control == "✅" or number in control):
+                marked = node.startswith("✅") and (node == "✅" or number in node)
+                assert marked, f"관제 노드: {name}"
+
+
 def test_links_between_documents_work() -> None:
     for path in DOCUMENTS:
         for target in re.findall(r"\]\(([^)\s]+)\)", text_of(path)):
