@@ -303,12 +303,13 @@ def test_upload_account_is_still_confined_with_selinux(control: Machine) -> None
     listing = control.root("ls -A /srv/kisa-upload/kisa-runner/in")
     assert listing.split() == ["kisa-sec-inventory.tsv"]
     config = control.root(
-        "sshd -T -C user=kisa-runner,addr=10.0.2.2,host=x | grep -iE '^(chrootdirectory|forcecommand|permittty|allowtcpforwarding) '"
+        "sshd -T -C user=kisa-runner,addr=10.0.2.2,host=x | grep -iE '^(chrootdirectory|forcecommand|permittty|disableforwarding) '"
     )
     assert "chrootdirectory /srv/kisa-upload/%u" in config.lower()
     assert "forcecommand internal-sftp" in config.lower()
     assert "permittty no" in config.lower()
-    assert "allowtcpforwarding no" in config.lower()
+    # DisableForwarding이 켜지면 AllowTcpForwarding 값과 관계없이 모든 전달을 막는다.
+    assert "disableforwarding yes" in config.lower()
 
 
 def test_centos7_real_systemd_sends_by_cron(
