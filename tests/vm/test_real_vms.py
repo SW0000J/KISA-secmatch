@@ -379,12 +379,21 @@ def test_upload_works_with_selinux_enforcing(
         control.root(f"ls -Zd /srv/kisa-upload /srv/kisa-upload/kisa-runner/in {path}")
     )
     print(control.root("ls -Z /etc/ssh/kisa-upload"))
-    # 문맥을 기본값으로 되돌려도 바뀌는 것이 없다(관리자가 restorecon을 해도 같다).
     relabel = control.root("restorecon -Rnv /srv/kisa-upload /etc/ssh/kisa-upload")
     print("restorecon이 바꿀 것:", relabel.strip() or "없음")
-    assert relabel.strip() == ""
-    if name == "rocky9fs":
+    if name == "rocky9":
+        # 루트 파일시스템에서는 이미 기본 문맥이라, 관리자가 restorecon을 해도 같다.
+        assert relabel.strip() == ""
+    else:
+        # 새 파일시스템은 문맥이 없다(unlabeled_t). 그대로도 올라가지만, 설명서가
+        # 권하는 대로 기본 문맥을 붙인 뒤에도 올라가는지 본다.
         assert control.root("findmnt -n -o FSTYPE /srv/kisa-upload").strip() == "xfs"
+        assert "unlabeled_t" in relabel
+        control.root("restorecon -R /srv/kisa-upload")
+        assert control.root("restorecon -Rnv /srv/kisa-upload").strip() == ""
+        labeled = send("--now")
+        assert labeled.returncode == 0, labeled.stdout + labeled.stderr
+        assert denials(control) == ""
 
     # 가둠과 SFTP 전용이 SELinux 아래에서도 그대로인지 몇 가지 본다.
     listing = control.root("ls -A /srv/kisa-upload/kisa-runner/in")
