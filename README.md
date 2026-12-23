@@ -104,6 +104,8 @@ uv run kisa-secmatch --install-grype
 
 ## 쓰는 법
 
+기능별 사용법입니다. 관제 노드와 VM 여러 대에 처음 적용한다면 [guide/deploy.md](guide/deploy.md)의 순서를 따르세요. 단계마다 확인할 것과 되돌리는 방법이 있습니다.
+
 ### 서버 한 대
 
 서버에서 패키지 목록을 파일로 저장합니다. root 권한과 추가 설치가 필요 없습니다.

@@ -172,10 +172,27 @@ flowchart TD
 | `collector/linux/` | 수집과 보내기 (POSIX sh). root가 필요 없음 |
 | `collector/windows/` | 수집과 보내기 (Windows PowerShell 5.1). 관리자 권한이 필요 없음 |
 | `shared/` | 수집 결과 형식 문서와 예시 설정 |
+| `guide/` | 쓰는 사람을 위한 자세한 설명과 적용 점검표 |
 | `scripts/check_private.py` | 올리면 안 되는 파일을 커밋과 push에서 막는 검사 |
 | `tests/unit/` | Docker 없이 도는 시험 |
 | `tests/integration/` | 실제 배포판 컨테이너에서 도는 시험 |
 | `tests/windows/` | GitHub의 Windows 머신에서만 도는 시험 |
+
+## 문서
+
+문서는 읽는 사람에 따라 나뉘고, 코드와 어긋나지 않게 시험이 지킵니다.
+
+| 문서 | 읽는 사람 | 내용 | 지키는 시험 |
+|---|---|---|---|
+| `README.md` | 처음 보는 사람 | 무엇을 하는 도구인지, 구조, 빠른 시작, 지원 OS, 기능별 사용법 | `test_guides.py` |
+| `guide/deploy.md` | 실제 서버에 적용하는 사람 | 순서대로 따라 하는 점검표, 단계별 확인, 되돌리기 | `test_guides.py` |
+| `guide/upload.md`, `notify.md`, `linux.md`, `results.md` | 기능을 자세히 알려는 사람 | 기능별 설명 | `test_guides.py` |
+| `ARCHITECTURE.md` | 코드를 고치는 사람 | 층, 코드 지도, 의존 목록, 호출 순서 | `test_architecture.py` |
+| `CONTRIBUTING.md` | 기여하는 사람 | 개발 규칙 | `test_guides.py` (링크) |
+| `shared/INVENTORY-FORMAT.md` | 수집 스크립트를 고치는 사람 | 수집 결과 형식 | |
+
+- `test_guides.py`는 문서에 적은 `uv run kisa-secmatch ...` 명령을 실제 인자 해석기에 넣어 보고, 점검표가 적은 출력 문구와 경로가 코드에 있는지, 문서 사이의 링크와 앵커가 맞는지, 문서용 주소만 쓰는지 확인합니다.
+- `test_architecture.py`는 이 문서의 층 표, 코드 지도, 의존 목록, 진입점을 실제 코드와 비교합니다.
 
 ## 의존 목록
 
@@ -345,3 +362,7 @@ notify.deliver
 | 관제 노드 준비 스크립트 | `upload/linux.py`, `upload/windows.py` |
 | 보내는 때와 재시도 | `collector/linux/kisa-sec-send.sh`, `collector/windows/kisa-sec-send.ps1` |
 | 새 Python 파일을 더함 | 이 문서의 층 표, 코드 지도, 의존 목록 |
+| 명령이나 옵션의 이름을 바꿈 | `README.md`, `guide/`의 명령 (`test_guides.py`가 확인) |
+| 화면에 나오는 문구나 종료 코드를 바꿈 | `guide/deploy.md`의 "기대하는 결과", `README.md`의 종료 코드 표 |
+| 적용 순서가 달라지는 기능을 더함 | `guide/deploy.md`의 단계와 되돌리기 표 |
+| 지원 OS를 더함 | `README.md`의 지원 OS 표와 그 시험 |
