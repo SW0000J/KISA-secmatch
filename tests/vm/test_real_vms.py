@@ -36,18 +36,37 @@ ROOT = Path(__file__).resolve().parents[2]
 COLLECTOR = ROOT / "collector/linux"
 # 배포판이 공식으로 내는 클라우드 이미지. 날짜가 붙은 파일과 SHA-256으로 고정한다.
 IMAGES = {
+    # Rocky는 새 빌드가 나오면 예전 파일을 vault로 옮긴다. 둘째 주소는 그때 쓴다.
     "rocky9": (
-        "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/"
-        "Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2",
+        (
+            "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/"
+            "Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2",
+            "https://dl.rockylinux.org/vault/rocky/9.9/images/x86_64/"
+            "Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2",
+        ),
         "4f88f4209de50813d8054ab97309e7169a580206a0c4ea04f375d36c4846d50e",
     ),
     "centos7": (
-        "https://cloud.centos.org/centos/7/images/"
-        "CentOS-7-x86_64-GenericCloud-2211.qcow2c",
+        (
+            "https://cloud.centos.org/centos/7/images/"
+            "CentOS-7-x86_64-GenericCloud-2211.qcow2c",
+        ),
         "8540fcfb73b41d2322644b7c4301b52cb1753c6daf9539866214d725870db673",
     ),
 }
-PORTS = {"rocky9": 2201, "centos7": 2202}
+# 띄울 VM과 그 이미지. rocky9fs는 업로드 폴더를 별도 파일시스템에 둔 관제 노드다.
+MACHINES = {"rocky9": "rocky9", "rocky9fs": "rocky9", "centos7": "centos7"}
+PORTS = {"rocky9": 2201, "centos7": 2202, "rocky9fs": 2203}
+# 새로 만든 파일시스템을 업로드 폴더에 마운트한다(설명서가 권하는 구성). 재부팅 뒤에도
+# 마운트되게 fstab에 적는다.
+SEPARATE_FILESYSTEM = """
+truncate -s 300M /var/kisa-upload.img
+mkfs.xfs -q /var/kisa-upload.img
+mkdir -p /srv/kisa-upload
+echo '/var/kisa-upload.img /srv/kisa-upload xfs loop 0 0' >>/etc/fstab
+mount /srv/kisa-upload
+findmnt -n -o FSTYPE /srv/kisa-upload
+"""
 # VM이 이 머신을 보는 주소이자, 관제 노드가 보는 보내는 쪽의 주소.
 GATEWAY = "10.0.2.2"
 SEND = "sh ~/.local/share/kisa-secmatch/kisa-sec-send.sh"
@@ -89,15 +108,23 @@ def run(
 
 def image(name: str, folder: Path) -> Path:
     """이미지를 받고 해시를 확인한다. 이미 있고 해시가 맞으면 다시 받지 않는다."""
-    url, expected = IMAGES[name]
-    path = folder / url.rsplit("/", 1)[1]
-    if not path.exists():
-        partial = path.with_suffix(".part")
-        with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 - 고정한 https 주소
-            with partial.open("wb") as file:
-                while chunk := response.read(1 << 20):
-                    file.write(chunk)
-        partial.replace(path)
+    urls, expected = IMAGES[name]
+    path = folder / urls[0].rsplit("/", 1)[1]
+    partial = path.with_suffix(".part")
+    problems = []
+    # 주소마다 두 번까지 받아 본다.
+    for url in [url for url in urls for _ in range(2)]:
+        if path.exists():
+            break
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 - 고정한 https 주소
+                with partial.open("wb") as file:
+                    while chunk := response.read(1 << 20):
+                        file.write(chunk)
+            partial.replace(path)
+        except OSError as error:
+            problems.append(f"{url}: {error}")
+    assert path.exists(), f"{name}: 이미지를 받지 못함: {problems}"
     digest = hashlib.sha256()
     with path.open("rb") as file:
         while chunk := file.read(1 << 20):
@@ -130,7 +157,9 @@ class Machine:
         )  # fmt: skip
 
     def root(self, script: str, *, check: bool = True) -> str:
-        result = self.ssh("admin", f"sudo sh -s <<'KISA_EOF'\n{script}\nKISA_EOF\n")
+        result = self.ssh(
+            "admin", f"sudo sh -s <<'KISA_EOF'\n{script}\nKISA_EOF\n", check=False
+        )
         if check:
             assert result.returncode == 0, result.stdout + result.stderr
         return result.stdout
@@ -146,16 +175,41 @@ class Machine:
         """SSH 로그인이 될 때까지 기다린다. 걸린 시간을 돌려준다."""
         started = time.monotonic()
         while time.monotonic() - started < seconds:
-            if self.ssh("admin", "true", check=False, timeout=20).returncode == 0:
-                return time.monotonic() - started
+            try:
+                if self.ssh("admin", "true", check=False, timeout=20).returncode == 0:
+                    return time.monotonic() - started
+            except subprocess.TimeoutExpired:
+                # 포트는 열렸지만 sshd가 아직 뜨지 않았다.
+                pass
             time.sleep(5)
         console = (self.folder / "console.log").read_text(errors="replace")[-3000:]
         raise AssertionError(f"{self.name}: 뜨지 않음\n{console}")
 
+    def boot_id(self) -> str:
+        return self.ssh("admin", "cat /proc/sys/kernel/random/boot_id").stdout.strip()
+
     def reboot(self) -> None:
-        self.ssh("admin", "sudo systemctl reboot", check=False, timeout=30)
-        time.sleep(15)
-        self.wait()
+        """재부팅하고, 정말 새로 부팅했는지 부팅 번호로 확인한다."""
+        before = self.boot_id()
+        try:
+            self.ssh("admin", "sudo systemctl reboot", check=False, timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+        deadline = time.monotonic() + 420
+        while time.monotonic() < deadline:
+            time.sleep(5)
+            try:
+                result = self.ssh(
+                    "admin",
+                    "cat /proc/sys/kernel/random/boot_id",
+                    check=False,
+                    timeout=20,
+                )
+            except subprocess.TimeoutExpired:
+                continue
+            if result.returncode == 0 and result.stdout.strip() not in ("", before):
+                return
+        raise AssertionError(f"{self.name}: 재부팅 뒤 뜨지 않음")
 
 
 def start(name: str, base: Path, work: Path, key: Path) -> Machine:
@@ -196,8 +250,8 @@ def machines(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, Mac
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key))
     found: dict[str, Machine] = {}
     try:
-        for name in IMAGES:
-            found[name] = start(name, image(name, images), work, key)
+        for name, base in MACHINES.items():
+            found[name] = start(name, image(base, images), work, key)
         for name, machine in found.items():
             print(f"{name}: {machine.wait():.0f}초 만에 뜸")
         yield found
@@ -228,11 +282,17 @@ def denials(control: Machine) -> str:
     ).strip()
 
 
-@pytest.fixture(scope="module")
-def control(machines: dict[str, Machine]) -> Machine:
+_READY: set[str] = set()
+
+
+def prepare(found: Machine) -> Machine:
     """SELinux가 켜진 Rocky 9를 도구가 만든 스크립트로 관제 노드로 만든다."""
-    found = machines["rocky9"]
+    if found.name in _READY:
+        return found
     assert found.root("getenforce").strip() == "Enforcing"
+    if found.name == "rocky9fs":
+        assert found.root(SEPARATE_FILESYSTEM).strip() == "xfs"
+        print("마운트 직후:", found.root("ls -Zd /srv/kisa-upload").strip())
     # 거부 기록이 없다는 결과를 믿으려면 감사 기록이 실제로 남고 있어야 한다.
     assert found.root("systemctl is-active auditd").strip() == "active"
     assert found.root("test -s /var/log/audit/audit.log && echo yes").strip() == "yes"
@@ -240,7 +300,13 @@ def control(machines: dict[str, Machine]) -> Machine:
     assert "The control node is ready." in out
     assert "Reload sshd yourself" not in out
     found.root("sshd -t")
+    _READY.add(found.name)
     return found
+
+
+@pytest.fixture(scope="module")
+def control(machines: dict[str, Machine]) -> Machine:
+    return prepare(machines["rocky9"])
 
 
 def host_key(control: Machine) -> str:
@@ -255,10 +321,16 @@ def register(control: Machine, line: str) -> None:
     assert f"Registered {name} " in out, out
 
 
+@pytest.mark.parametrize("name", ["rocky9", "rocky9fs"])
 def test_upload_works_with_selinux_enforcing(
-    control: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    machines: dict[str, Machine], name: str, tmp_path: Path
 ) -> None:
-    """이 머신(Ubuntu)이 SELinux가 켜진 Rocky 9 관제 노드에 올린다."""
+    """이 머신(Ubuntu)이 SELinux가 켜진 Rocky 9 관제 노드에 올린다.
+
+    업로드 폴더가 루트 파일시스템에 있는 경우와, 새로 만든 파일시스템을 마운트한
+    경우를 모두 본다.
+    """
+    control = prepare(machines[name])
     home = tmp_path / "home"
     home.mkdir()
     environment = {**os.environ, "HOME": str(home)}
@@ -307,10 +379,14 @@ def test_upload_works_with_selinux_enforcing(
         control.root(f"ls -Zd /srv/kisa-upload /srv/kisa-upload/kisa-runner/in {path}")
     )
     print(control.root("ls -Z /etc/ssh/kisa-upload"))
+    # 문맥을 기본값으로 되돌려도 바뀌는 것이 없다(관리자가 restorecon을 해도 같다).
+    relabel = control.root("restorecon -Rnv /srv/kisa-upload /etc/ssh/kisa-upload")
+    print("restorecon이 바꿀 것:", relabel.strip() or "없음")
+    assert relabel.strip() == ""
+    if name == "rocky9fs":
+        assert control.root("findmnt -n -o FSTYPE /srv/kisa-upload").strip() == "xfs"
 
-
-def test_upload_account_is_still_confined_with_selinux(control: Machine) -> None:
-    """가둠과 SFTP 전용이 SELinux 아래에서도 그대로인지 몇 가지 본다."""
+    # 가둠과 SFTP 전용이 SELinux 아래에서도 그대로인지 몇 가지 본다.
     listing = control.root("ls -A /srv/kisa-upload/kisa-runner/in")
     assert listing.split() == ["kisa-sec-inventory.tsv"]
     config = control.root(
@@ -337,9 +413,26 @@ def test_centos7_real_systemd_sends_by_cron(
     base = (
         f"sh kisa-sec-send.sh --setup {GATEWAY} --port {control.port} --host-key {key}"
     )
-    setup = vm.ssh("sender", base, check=False)
+    # 실행 과정을 남겨(sh -x), cron을 고른 이유가 버전 규칙인지 본다. 버전 규칙이
+    # 없어도 linger를 켜지 못하면 cron이 되기 때문이다.
+    setup = vm.ssh(
+        "sender",
+        base.replace("sh kisa-sec-send.sh", "sh -x kisa-sec-send.sh"),
+        check=False,
+    )
     assert setup.returncode == 0, setup.stdout + setup.stderr
     assert "Schedule: cron" in setup.stdout, setup.stdout
+    assert "219 -ge 229" in setup.stderr, setup.stderr[-3000:]
+    assert "enable-linger" not in setup.stderr
+    print(
+        "CentOS 7의 사용자 systemd와 linger:",
+        vm.ssh(
+            "sender",
+            'systemctl --user show-environment >/dev/null 2>&1; echo "rc=$?"; '
+            "loginctl show-user sender --property=Linger 2>&1",
+            check=False,
+        ).stdout.split(),
+    )
     refused = vm.ssh("sender", f"{base} --schedule systemd", check=False)
     assert refused.returncode == 2
     assert "systemd 219 is too old for the timer" in refused.stderr
