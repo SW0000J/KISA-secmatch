@@ -104,6 +104,7 @@ def compare_build(installed: Build, fixed: Build) -> Verdict:
 - 시험은 `pytest`로 작성하고, 파일은 `tests/unit/test_<모듈>.py`에 둔다.
 - Linux 수집기와 Grype 판정은 Ubuntu, Debian, Rocky, AlmaLinux, Oracle Linux, Amazon Linux 컨테이너에서 실행해 확인한다. **[자동]** Docker가 있으면 `KISA_SEC_DOCKER=1`을 설정하고 `uv run pytest tests/integration`으로 직접 실행할 수 있다.
 - 결과 올리기는 관제 노드(Ubuntu, Debian, Rocky 8)와 VM 13종 컨테이너로 끝까지 확인한다(`KISA_SEC_UPLOAD=1`). 예약 실행은 systemd가 PID 1로 도는 컨테이너 12종에서 일반 계정으로 SSH 로그인해 설정한 뒤, 로그아웃한 상태에서 타이머와 cron이 스스로 보내는지 확인한다(`tests/integration/test_upload_systemd.py`). CentOS 7은 systemd가 컨테이너에서 뜨지 않아 sshd와 crond만 띄워 cron 경로를 본다. 배포판이 많아 `KISA_SEC_SYSTEMD_GROUP=debian|rocky|other`로 묶음 하나만 돌릴 수 있다. README의 [지원 OS](README.md#지원-os) 표는 이 시험들의 결과와 맞춘다. Windows 관제 노드는 시스템 설정을 바꾸므로 GitHub Actions의 일회용 머신(Server 2022, 2025)에서만 확인한다. **[자동]**
+- 컨테이너로 볼 수 없는 것(SELinux가 켜진 Rocky 9 관제 노드, CentOS 7의 실제 systemd)은 배포판의 공식 클라우드 이미지를 QEMU로 띄워 확인한다(`tests/vm/`, `KISA_SEC_VM=1`). KVM이 필요해 GitHub Actions의 Linux 머신에서만 돌고, `collector/linux/`나 `src/kisa_secmatch/upload/`가 바뀐 PR과 매주 한 번 돈다(`.github/workflows/vm.yml`). 이미지는 날짜가 붙은 파일 이름과 SHA-256으로 고정한다. **[자동]**
 - 문서도 시험한다. 문서에 적은 명령, 출력 문구, 링크는 `tests/unit/test_guides.py`가, 구조 문서는 `tests/unit/test_architecture.py`가 실제 코드와 비교한다. 명령이나 문구를 바꾸면 README와 `guide/`도 같은 PR에서 고친다. 어느 문서를 고칠지는 [ARCHITECTURE.md의 "문서"와 "어디를 고치나"](ARCHITECTURE.md#문서)에 있다. **[자동]**
 - 함수 이름은 `test_<대상>_<조건>_<결과>` 형식의 영어로 쓴다.
 - 버그를 고칠 때는 **고치기 전에 실패하는 시험**을 먼저 추가한다.

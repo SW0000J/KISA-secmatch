@@ -99,6 +99,7 @@ uv run kisa-secmatch --install-grype
 
 
 - **보내기:** 관제 노드에 SFTP로 올립니다. **예약 실행:** 로그아웃하거나 재부팅해도 10분마다 스스로 돕니다. 자세한 것은 [VM이 결과를 올리게 하기](guide/upload.md)에 있습니다.
+- Rocky 9 관제 노드는 SELinux가 켜진 실제 가상 머신에서, CentOS 7의 예약 실행은 실제 systemd(219)가 도는 가상 머신에서도 확인했습니다. 나머지는 컨테이너와 GitHub의 머신에서 확인했습니다.
 - CentOS 7, Debian 11은 지원이 끝났고, Ubuntu 20.04는 무료 지원이 끝났습니다. 보내기와 점검은 되지만 새 취약점의 수정이 배포판 자료에 나오지 않을 수 있으니 업그레이드를 계획하세요.
 - 그 밖의 OS(openSUSE, Alpine, CentOS 6, Windows Server 2016 등)는 지원하지 않습니다. openSUSE와 Alpine은 수집할 때 알리고 멈춥니다.
 

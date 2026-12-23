@@ -112,7 +112,7 @@ uv run kisa-secmatch --uploads /srv/kisa-upload --notify --no-open
 - 디스크를 채우는 것은 sshd 설정만으로 막지 못합니다. `/srv/kisa-upload`를 별도 파일시스템에 두거나 업로드 계정에 디스크 할당량(quota)을 거세요. 루트 파일시스템에 있으면 준비 스크립트가 알립니다. Windows는 FSRM 할당량이나 별도 드라이브를 쓰세요.
 - 주소는 IP 하나나 대역만 받습니다. 대역은 IPv4 /16, IPv6 /48보다 넓을 수 없습니다. IPv6의 `%`(scope id)는 받지 않습니다.
 - 같은 이름의 계정(예: `kisa-admin`)이 이미 있고 이 도구가 만든 것이 아니면 등록과 삭제를 거부합니다.
-- Rocky 관제 노드의 SELinux에서 쓰기가 되는지는 컨테이너로 시험할 수 없어 확인하지 못했습니다.
+- SELinux가 켜진(enforcing) Rocky 9 관제 노드에서 업로드가 되는 것을 실제 가상 머신으로 확인했습니다. SELinux 설정을 따로 바꾸지 않아도 되고, 거부 기록이 남지 않습니다. Rocky 8과 다른 SELinux 정책(직접 고친 정책 등)은 확인하지 않았습니다.
 - 업로드 키(`upload_key`), VM 목록(`vms*.txt`), `known_hosts`는 저장소에 올라가지 않게 `.gitignore`와 pre-commit 검사가 막습니다. 만든 스크립트에도 표식을 넣어 커밋을 막습니다. 예시 목록에는 문서용 주소(192.0.2.0/24 등)만 넣을 수 있습니다.
 
 [← README로](../README.md)
