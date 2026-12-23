@@ -63,8 +63,14 @@ uv run kisa-secmatch upload list      # VM마다 마지막 업로드 시각, 크
 
 점검은 09:00이라 그 전에 여섯 번 시도할 수 있습니다. 09:00이 지나 올라온 결과는 다음 날 점검에 들어갑니다.
 
-- **Linux:** 로그아웃한 뒤에도 도는 systemd 사용자 타이머를 먼저 씁니다(`loginctl enable-linger`가 필요하며, 권한이 없으면 관리자에게 부탁하라고 알림). 쓸 수 없으면 cron에 등록합니다. systemd 229보다 오래된 시스템(CentOS 7은 219)은 타이머 설정을 다 알지 못해 cron을 씁니다. `--schedule cron|systemd|none`으로 정할 수 있고, `none`은 앞서 넣은 예약 실행을 지웁니다. 키와 설정은 `~/.config/kisa-secmatch`, 기록은 `~/.local/state/kisa-secmatch/send.log`(최근 500줄)에 있습니다.
-- **Windows:** 작업 스케줄러에 본인 계정으로 등록합니다. 로그온하지 않아도 돌고 창이 뜨지 않는 방식(비밀번호를 저장하지 않음)을 먼저 쓰고, 안 되면 로그온한 동안에만 돕니다. 노트북 배터리로도 돕니다. `-Schedule none`은 앞서 등록한 작업을 지웁니다. 키, 설정, 기록은 `%LOCALAPPDATA%\kisa-secmatch\send`에 있습니다.
+| | Linux | Windows |
+|---|---|---|
+| 예약 방식 | 로그아웃한 뒤에도 도는 systemd 사용자 타이머를 먼저 씀 (`loginctl enable-linger`가 필요하며, 권한이 없으면 관리자에게 부탁하라고 알림). 쓸 수 없으면 cron에 등록 | 작업 스케줄러에 본인 계정으로 등록. 로그온하지 않아도 돌고 창이 뜨지 않는 방식(비밀번호를 저장하지 않음)을 먼저 쓰고, 안 되면 로그온한 동안에만 돎. 노트북 배터리로도 돎 |
+| 오래된 시스템 | systemd 229보다 오래되면(CentOS 7은 219) 타이머 설정을 다 알지 못해 cron을 씀 | |
+| 방식 정하기 | `--schedule cron\|systemd\|none`. `none`은 앞서 넣은 예약 실행을 지움 | `-Schedule none`은 앞서 등록한 작업을 지움 |
+| 키와 설정 | `~/.config/kisa-secmatch` | `%LOCALAPPDATA%\kisa-secmatch\send` |
+| 기록 | `~/.local/state/kisa-secmatch/send.log` (최근 500줄) | 같은 폴더 |
+
 - `--status`(Windows `-Status`)는 설정, 관제 노드에 등록할 줄, 최근 기록을 보여 주고, `--uninstall`(Windows `-Uninstall`)은 예약 실행과 키, 설정, 기록을 지웁니다.
 
 | 종료 코드 | 뜻 |
