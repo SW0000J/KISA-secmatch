@@ -8,7 +8,9 @@ KISA 보안공지에 나온 취약점이 내 컴퓨터에 설치된 소프트웨
 
 - **VM은 올리기만 합니다.** 관제 노드는 VM에 접속하지 않고, VM에 들어갈 열쇠도 갖지 않습니다.
 - **판정은 관제 노드에서만 합니다.** 설치 목록은 바깥으로 나가지 않습니다.
-- **파란 상자가 이 저장소의 실행 파일입니다.** 화살표는 연결을 시작하는 방향입니다.
+- **정기 점검은 사람이 등록합니다.** VM은 스스로 올리지만, 관제 노드의 09:00 점검은 `notify schedule`이 보여 주는 대로 직접 등록합니다.
+
+파란 상자가 이 저장소의 실행 파일입니다. 컴퓨터 사이의 화살표는 연결을 시작하는 쪽에서 나갑니다. 관제 노드에서 VM으로 가는 화살표는 없습니다.
 
 ## 주요 기능
 
@@ -16,12 +18,12 @@ KISA 보안공지에 나온 취약점이 내 컴퓨터에 설치된 소프트웨
 - **Windows와 Linux:** Windows PC·서버와 Ubuntu, Debian, Rocky 등 Linux 서버를 관리자 권한 없이 수집합니다.
 - **여러 대를 한 화면에:** 수집 결과 여러 개를 한 번에 점검해 서버별 요약과 함께 HTML 파일로 만듭니다.
 - **스스로 올리는 VM:** VM과 PC가 매일 수집 결과를 관제 노드에 SFTP로 올립니다.
-- **메일 알림:** 정기 점검에서 지난 알림 뒤 새로 생긴 취약점만 알립니다.
+- **메일 알림:** 정기 점검에서 지난 알림 뒤 새로 생긴 취약점을 알립니다.
 - **보여 주고 사람이 실행:** 관제 노드의 계정과 sshd 설정은 스크립트로 보여 주고, 실행은 관리자가 합니다.
 
 ## 빠른 시작
 
-[uv](https://docs.astral.sh/uv/)가 필요합니다. Python은 uv가 받아 옵니다.
+[uv](https://docs.astral.sh/uv/)가 필요합니다. Python 3.12가 없으면 uv가 받아 옵니다.
 
 ```shell
 git clone https://github.com/SW0000J/KISA-secmatch.git
@@ -31,11 +33,25 @@ uv run kisa-secmatch
 
 이 컴퓨터를 수집해 점검하고 결과 화면(`data/report.html`)을 엽니다. 처음에는 자료를 받느라 몇 분 걸립니다.
 
-Linux에서는 첫 실행에 `--install-grype`를 붙입니다. 판정 도구(Grype, 약 32MB)를 받아 확인한 뒤 바로 점검합니다.
+Linux에서는 첫 실행에 위 명령 대신 아래를 씁니다. 판정 도구(Grype, 약 32MB)를 받아 확인한 뒤 바로 점검합니다. 붙이지 않으면 안내와 함께 종료 코드 4로 멈춥니다.
 
 ```shell
 uv run kisa-secmatch --install-grype
 ```
+
+## 쓰는 법
+
+**관제 노드와 VM 여러 대에 처음 적용한다면 [guide/deploy.md](guide/deploy.md)를 위에서부터 따르세요.** 단계마다 확인할 것과 되돌리는 방법이 있습니다.
+
+| 하려는 일 | 시작하는 명령 | 자세히 |
+|---|---|---|
+| 이 컴퓨터 점검 | `uv run kisa-secmatch` | [guide/cli.md](guide/cli.md) |
+| Linux 서버 한 대 | 서버에서 `sh kisa-sec-collect.sh server.tsv` | [guide/linux.md](guide/linux.md) |
+| 수집 결과 파일 점검 | `uv run kisa-secmatch --inventory server.tsv` | [guide/cli.md](guide/cli.md) |
+| 여러 대를 한 화면에 | `uv run kisa-secmatch --inventory servers` | [guide/cli.md](guide/cli.md) |
+| VM이 매일 올리게 | 관제 노드에서 `upload server` | [guide/upload.md](guide/upload.md) |
+| 메일로 알림 받기 | `notify setup` | [guide/notify.md](guide/notify.md) |
+| 새 버전으로 올리기 | `uv run kisa-secmatch --version` | [guide/update.md](guide/update.md) |
 
 ## 결과 화면
 
@@ -47,18 +63,6 @@ uv run kisa-secmatch --install-grype
 | 비교하지 못한 프로그램 | 이름 대응표에 없어 확인하지 않음. **안전하다는 뜻이 아님** |
 
 자세한 뜻과 비교하는 제품은 [guide/results.md](guide/results.md)에 있습니다.
-
-## 쓰는 법
-
-| 하려는 일 | 명령 | 자세히 |
-|---|---|---|
-| 이 컴퓨터 점검 | `uv run kisa-secmatch` | [guide/cli.md](guide/cli.md) |
-| Linux 서버 한 대 | 서버에서 `sh kisa-sec-collect.sh server.tsv`, 관제 노드에서 `uv run kisa-secmatch --inventory server.tsv` | [guide/linux.md](guide/linux.md) |
-| 여러 대를 한 화면에 | `uv run kisa-secmatch --inventory servers` | [guide/cli.md](guide/cli.md) |
-| VM이 매일 올리게 | 관제 노드에서 `upload server`, VM에서 `--setup` | [guide/upload.md](guide/upload.md) |
-| 메일로 알림 받기 | `notify setup`, `notify add`, 점검에 `--notify` | [guide/notify.md](guide/notify.md) |
-| **실제 서버에 처음 적용** | 위를 순서대로, 단계마다 확인 | [guide/deploy.md](guide/deploy.md) |
-| 새 버전으로 올리기 | `uv run kisa-secmatch --version` 으로 확인 | [guide/update.md](guide/update.md) |
 
 ## 지원 OS
 
@@ -72,7 +76,9 @@ uv run kisa-secmatch --install-grype
 | Windows Server 2022, 2025 | ✅ | ✅ |
 | Windows 11 | ✅ 수집과 보내기 | 미시험 |
 
-✅는 자동 시험이나 실제 실행으로 확인한 것입니다. 보내는 쪽은 수집, 보내기, 예약 실행을 뜻합니다. 판정 방법까지 넣은 전체 표와 확인한 방법은 [guide/os.md](guide/os.md)에 있습니다.
+- ✅는 자동 시험이나 실제 실행으로 확인한 것입니다. 보내는 쪽은 수집, 보내기, 예약 실행을 뜻합니다.
+- Ubuntu 20.04, Debian 11, CentOS 7은 배포판의 무료 지원이 끝났습니다. 보내기와 점검은 되지만 업그레이드를 계획하세요.
+- 판정 방법까지 넣은 전체 표와 확인한 방법은 [guide/os.md](guide/os.md)에 있습니다.
 
 ## 하지 않는 것
 
@@ -84,9 +90,10 @@ uv run kisa-secmatch --install-grype
 
 ## 외부로 보내는 것
 
-설치 목록과 컴퓨터 이름은 보내지 않습니다. 취약점 자료를 받아 관제 노드 안에서 비교합니다. Grype도 취약점 자료를 받기만 하고, 패키지 목록은 관제 노드 안에서 비교합니다. 다만 관련된 CVE 번호를 하나씩 조회하므로, 자료를 제공하는 서버는 조회한 번호로 어떤 제품의 대략 어떤 버전을 쓰는지 짐작할 수 있습니다.
-
-`data/` 폴더에는 설치 목록과 취약점 결과, 알림 설정과 보낸 메일이 있으므로 공유하지 마세요. 알림 메일에는 서버 이름과 취약점이 들어 있으므로 허용한 도메인의 주소로만 보냅니다.
+- **보내지 않는 것:** 설치 목록과 컴퓨터 이름. 취약점 자료를 받아 관제 노드 안에서 비교합니다. Grype도 자료를 받기만 합니다.
+- **알 수 있는 것:** 관련된 CVE 번호를 하나씩 조회하므로, 자료를 제공하는 서버는 조회한 번호로 어떤 제품의 대략 어떤 버전을 쓰는지 짐작할 수 있습니다.
+- **알림 메일:** 서버 이름과 취약점이 들어 있어 허용한 도메인의 주소로만 보냅니다.
+- **`data/` 폴더:** 설치 목록, 취약점 결과, 알림 설정과 보낸 메일이 있으므로 공유하지 마세요.
 
 ## 문서
 

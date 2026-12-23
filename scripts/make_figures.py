@@ -56,18 +56,26 @@ class Figure:
         )
 
     def box(
-        self, kind: str, x: int, y: int, width: int, height: int, *lines: str
+        self,
+        kind: str,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+        *lines: str,
+        text_height: int = 0,
     ) -> None:
         """상자 하나. 첫 줄은 굵게, 나머지는 설명이다.
 
         kind: main(이 저장소의 실행 파일), file(파일과 폴더), box(그 밖),
             hot(조치가 필요한 결과), end(점선).
+        text_height: 글을 상자의 위쪽 이 높이 안에 둔다. 아래에 다른 상자를 넣을 때 쓴다.
         """
         self.parts.append(
             f'<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="4" class="{kind}"/>'
         )
         middle = x + width / 2
-        first = y + height / 2 + 5 - (len(lines) - 1) * 9.5
+        first = y + (text_height or height) / 2 + 5 - (len(lines) - 1) * 9.5
         for number, line in enumerate(lines):
             style = f"{kind}-t" if number == 0 else f"{kind}-s"
             size = 14 if number == 0 else 13
@@ -94,7 +102,7 @@ class Figure:
     def svg(self) -> str:
         head = (
             '<marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" '
-            'markerHeight="7" orient="auto-start-reverse">'
+            'markerHeight="7" orient="auto">'
             '<path d="M0 0L10 5L0 10z" class="hd"/></marker>'
         )
         lines = [
@@ -116,77 +124,72 @@ def overview() -> Figure:
     figure = Figure(
         "overview",
         "kisa-secmatch의 전체 구조",
-        "VM과 PC가 설치 목록을 수집해 관제 노드의 업로드 폴더에 SFTP로 올린다. "
+        "VM과 PC의 예약 실행이 kisa-sec-send를 부르고, kisa-sec-send가 "
+        "kisa-sec-collect로 설치 목록을 수집해 관제 노드의 업로드 폴더에 SFTP로 올린다. "
         "관제 노드의 kisa-secmatch가 올라온 목록을 읽고, 바깥에서 취약점 자료를 받아 "
         "판정한 뒤, 결과 화면을 만들고 메일로 알린다. 관제 노드에서 VM으로 가는 연결은 "
         "없다.",
-        730,
+        760,
     )
     # 화살표가 가려지지 않게 구역을 먼저 그린다.
-    figure.zone(10, 322, 560, 398, "관제 노드")
+    figure.zone(10, 332, 560, 418, "관제 노드")
     senders = [
         (10, "Linux VM", "systemd 타이머 또는 cron", ".sh"),
         (277, "Windows PC와 서버", "작업 스케줄러", ".ps1"),
     ]
     for x, title, scheduler, suffix in senders:
-        figure.zone(x, 10, 246, 246, title)
+        figure.zone(x, 10, 246, 256, title)
         figure.box("box", x + 20, 46, 206, 50, "예약 실행 (10분마다)", scheduler)
         figure.arrow((x + 123, 96), (x + 123, 114))
         figure.box(
-            "main",
-            x + 20,
-            116,
-            206,
-            50,
-            f"kisa-sec-send{suffix}",
-            "08:00 뒤 하루 한 번",
-        )
-        figure.arrow((x + 123, 166), (x + 123, 184))
+            "main", x + 20, 116, 206, 50,
+            f"kisa-sec-send{suffix}", "한국 시각 08:00 뒤 하루 한 번",
+        )  # fmt: skip
+        figure.arrow((x + 123, 166), (x + 123, 194))
+        figure.label(x + 132, 185, "부름")
         figure.box(
-            "main", x + 20, 186, 206, 50, f"kisa-sec-collect{suffix}", "설치 목록 수집"
+            "main", x + 20, 196, 206, 50, f"kisa-sec-collect{suffix}", "설치 목록 수집"
         )
-        figure.arrow((x + 123, 256), (x + 123, 354))
-        figure.label(x + 132, 292, "SFTP (22번 포트)")
-        figure.label(x + 132, 310, "공개키, 올리기만")
-    figure.zone(544, 10, 246, 246, "직접 옮기는 서버")
+        figure.arrow((x + 123, 266), (x + 123, 364))
+        figure.label(x + 132, 302, "SFTP (22번 포트)")
+        figure.label(x + 132, 320, "send가 공개키로 올림")
+    figure.zone(544, 10, 246, 256, "직접 옮기는 서버")
     figure.box("box", 564, 46, 206, 50, "사람이 직접 실행", "망이 막힌 서버 등")
     figure.arrow((667, 96), (667, 114))
     figure.box("main", 564, 116, 206, 50, "kisa-sec-collect", ".sh 또는 .ps1")
-    figure.arrow((667, 166), (667, 184))
-    figure.box("file", 564, 186, 206, 50, "kisa-sec-inventory.tsv", "수집 결과 파일")
-    figure.arrow((667, 256), (667, 456), (552, 456), dashed=True)
-    figure.label(676, 292, "파일을 옮겨")
-    figure.label(676, 310, "--inventory")
+    figure.arrow((667, 166), (667, 194))
+    figure.box("file", 564, 196, 206, 50, "수집 결과 파일", "server.tsv 등")
+    figure.arrow((667, 266), (667, 468), (552, 468), dashed=True)
+    figure.label(676, 302, "파일을 옮겨")
+    figure.label(676, 320, "--inventory")
 
     figure.box(
-        "file", 30, 356, 520, 50, "업로드 폴더", "VM마다 계정 하나, 자기 폴더에 쓰기만"
+        "file", 30, 366, 520, 50, "업로드 폴더", "VM마다 계정 하나, 자기 폴더에 쓰기만"
     )
-    figure.arrow((290, 406), (290, 438))
-    figure.label(300, 427, "--uploads")
-    figure.box("main", 30, 440, 520, 160)
-    figure.box("main", 30, 440, 520, 76, "kisa-secmatch", "읽기 → 받기 → 판정 → 결과")
-    figure.box("box", 150, 524, 280, 56, "Grype", "Linux 패키지를 배포판 자료와 비교")
-    figure.arrow((290, 600), (290, 638))
-    figure.label(300, 624, "저장")
+    figure.arrow((290, 416), (290, 448))
+    figure.label(300, 437, "--uploads로 읽음")
     figure.box(
-        "file", 30, 640, 520, 62, "data/", "report.html (결과 화면), logs/, 받은 자료"
+        "main", 30, 450, 520, 180,
+        "kisa-secmatch", "읽기 → 받기 → 판정 → 결과",
+        "자기 자신도 점검. 정기 점검(09:00)은 사람이 등록",
+        text_height=88,
+    )  # fmt: skip
+    figure.box("box", 150, 548, 280, 56, "Grype", "Linux 패키지를 배포판 자료와 비교")
+    figure.arrow((290, 630), (290, 668))
+    figure.label(300, 654, "저장")
+    figure.box(
+        "file", 30, 670, 520, 62, "data/", "report.html (결과 화면), logs/, 받은 자료"
     )
 
     figure.box(
-        "box",
-        624,
-        476,
-        166,
-        76,
-        "취약점 자료",
-        "KISA 공지, KNVD, CVE",
-        "Microsoft, Grype",
-    )
-    figure.arrow((550, 514), (622, 514))
-    figure.label(586, 504, "받기", "middle")
-    figure.box("box", 624, 562, 166, 56, "메일 서버", "새 취약점 알림")
-    figure.arrow((550, 590), (622, 590))
-    figure.label(586, 578, "--notify", "middle")
+        "box", 624, 486, 166, 96, "취약점 자료",
+        "KISA 공지, KNVD, CVE", "Microsoft, Grype", "실제 악용 목록",
+    )  # fmt: skip
+    figure.arrow((550, 534), (622, 534))
+    figure.label(586, 524, "받기", "middle")
+    figure.box("box", 624, 592, 166, 56, "메일 서버", "새 취약점 알림")
+    figure.arrow((550, 620), (622, 620))
+    figure.label(586, 608, "--notify", "middle")
     return figure
 
 
@@ -195,29 +198,28 @@ def judging() -> Figure:
     figure = Figure(
         "judging",
         "판정 경로와 결과",
-        "설치 목록 한 대와 KISA 공지의 CVE를 scan.py가 받아, Microsoft 제품, 일반 "
-        "프로그램, Linux 패키지의 세 경로로 나눠 판정한다. 결과는 업데이트 필요, 수정 "
-        "버전이 아직 없음, 확인 필요, 비교하지 못한 프로그램으로 한 화면에 모으고, "
-        "지난 알림과 달라진 것만 메일로 알린다.",
+        "scan.py가 설치 목록 한 대와 KISA 공지의 CVE를 받는다. Windows의 목록은 "
+        "Microsoft 제품 경로와 일반 프로그램 경로로, Linux의 목록은 Linux 패키지 "
+        "경로로 판정한다. 결과는 업데이트 필요, 수정 버전이 아직 없음, 확인 필요, "
+        "비교하지 못한 프로그램으로 한 화면에 모으고, 지난 알림 뒤 새로 생긴 것을 "
+        "메일로 알린다.",
         520,
     )
     figure.box("file", 10, 10, 380, 56, "설치 목록 한 대", "kisa-sec-inventory.tsv")
     figure.box("file", 410, 10, 380, 56, "KISA 공지와 KNVD의 CVE", "최근 90일")
     figure.arrow((200, 66), (200, 102))
     figure.arrow((600, 66), (600, 102))
-    figure.box("main", 10, 104, 780, 40, "scan.py: 한 대씩 판정")
+    figure.box(
+        "main", 10, 104, 780, 40, "scan.py: 한 대씩, 운영체제에 맞는 경로로 판정"
+    )
     paths = [
-        (10, "scan_microsoft.py", "Windows, Office, Edge 등", "Microsoft 자료와 비교"),
-        (277, "judge/apps.py", "일반 프로그램", "CVE 원본 범위와 KISA 표"),
-        (
-            544,
-            "judge/linux.py",
-            "Ubuntu, Debian, Rocky 패키지",
-            "Grype로 배포판 자료와 비교",
-        ),
-    ]
-    for x, name, target, method in paths:
+        (10, "Windows 목록", "scan_microsoft.py", "Windows, Office, Edge 등", "Microsoft 자료와 비교"),
+        (277, "Windows 목록", "judge/apps.py", "Windows의 일반 프로그램", "CVE 원본 범위와 KISA 표"),
+        (544, "Linux 목록", "judge/linux.py", "Ubuntu, Debian, Rocky 패키지", "Grype로 배포판 자료와 비교"),
+    ]  # fmt: skip
+    for x, source, name, target, method in paths:
         figure.arrow((x + 123, 144), (x + 123, 180))
+        figure.label(x + 132, 167, source)
         figure.box("main", x, 182, 246, 100, name, target, method)
         figure.arrow((x + 123, 282), (x + 123, 318))
     figure.zone(10, 320, 780, 112, "결과 화면 (report.html)")
@@ -230,7 +232,7 @@ def judging() -> Figure:
     for number, (kind, name, meaning) in enumerate(results):
         figure.box(kind, 22 + number * 191, 358, 183, 56, name, meaning)
     figure.arrow((170, 432), (170, 468))
-    figure.label(182, 456, "지난 알림과 달라진 것만")
+    figure.label(182, 456, "지난 알림 뒤 새로 생긴 것")
     figure.box("main", 10, 470, 320, 40, "notify/: 메일 알림")
     return figure
 
@@ -241,9 +243,9 @@ def places() -> Figure:
         "places",
         "저장소의 폴더와 놓이는 곳",
         "collector 폴더의 스크립트는 VM과 PC에 복사해 --setup으로 설치한다. "
-        "src 폴더의 프로그램은 관제 노드에서 저장소를 받아 uv로 실행한다. 관제 노드의 "
-        "시스템 설정은 upload server가 만든 스크립트를 사람이 실행해 바꾼다. 문서와 "
-        "시험은 설치하지 않는다.",
+        "관제 노드는 저장소 전체를 받아 src 폴더의 프로그램을 uv로 실행한다. 관제 "
+        "노드의 시스템 설정은 upload server가 만든 스크립트를 사람이 실행해 바꾼다. "
+        "문서와 시험은 따로 설치하지 않는다.",
         424,
     )
     figure.zone(10, 10, 300, 404, "저장소")
@@ -265,12 +267,11 @@ def places() -> Figure:
     )  # fmt: skip
     figure.box(
         "box", 470, 214, 320, 82, "관제 노드",
-        "받은 저장소 폴더와 data/", "/srv/kisa-upload/, sshd 설정",
+        "받은 저장소 전체와 data/", "/srv/kisa-upload/ (Linux), sshd 설정",
     )  # fmt: skip
-    figure.box("end", 470, 314, 320, 62, "설치하지 않음", "읽거나 개발할 때만")
-    for number, text in enumerate(
-        ["복사 뒤 --setup", "복사 뒤 -Setup", "git clone, uv run"]
-    ):
+    figure.box("end", 470, 314, 320, 62, "따로 설치하지 않음", "저장소에 함께 있음")
+    labels = ["복사 뒤 --setup", "복사 뒤 -Setup", "저장소를 받아 uv run"]
+    for number, text in enumerate(labels):
         y = 75 + number * 90
         figure.arrow((290, y), (468, y))
         figure.label(379, y - 8, text, "middle")
@@ -283,7 +284,9 @@ FIGURES = (overview, judging, places)
 
 def render() -> dict[str, str]:
     """파일 이름과 내용."""
-    return {f"{make().name}.svg": make().svg() for make in FIGURES}
+    return {
+        f"{figure.name}.svg": figure.svg() for figure in (make() for make in FIGURES)
+    }
 
 
 def main(arguments: list[str]) -> int:

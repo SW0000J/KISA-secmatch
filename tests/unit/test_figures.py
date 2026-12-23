@@ -5,6 +5,7 @@
 
 import importlib.util
 import re
+import sys
 import xml.etree.ElementTree as ET  # noqa: S405 - 이 저장소가 만든 파일만 읽는다
 from pathlib import Path
 from types import ModuleType
@@ -46,8 +47,6 @@ def generator() -> ModuleType:
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     # dataclass가 자기 모듈을 찾을 수 있게 등록한다.
-    import sys
-
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
@@ -155,8 +154,30 @@ def test_feeds_in_the_overview_match_the_code() -> None:
     }
     assert feeds == set(shown)
     overview = " ".join(words(figures()["overview.svg"]))
-    for name in [*shown.values(), "KNVD", "Grype"]:
+    # 실제 악용 목록(KEV)은 vulns가 함께 받는다.
+    for name in [*shown.values(), "KNVD", "Grype", "실제 악용 목록"]:
         assert name in overview, name
+
+
+def test_numbers_in_figures_match_the_code() -> None:
+    """그림에 적은 주기, 시각, 포트, 기간이 코드의 값과 같다."""
+    everything = " ".join(" ".join(words(text)) for text in figures().values())
+    send = (ROOT / "collector/linux/kisa-sec-send.sh").read_text(encoding="utf-8")
+    assert "10분마다" in everything and "*/10 * * * *" in send
+    assert "08:00" in everything and "START_HOUR=8\n" in send
+    assert "22번 포트" in everything and "port=22\n" in send
+    assert "09:00" in everything
+    days = next(
+        action.default for action in cli._parser()._actions if action.dest == "days"
+    )
+    assert f"최근 {days}일" in everything
+
+
+def test_scan_calls_the_three_paths_in_the_figure() -> None:
+    """판정 그림의 세 경로를 scan.py가 실제로 가져다 쓴다."""
+    scan = (ROOT / "src/kisa_secmatch/scan.py").read_text(encoding="utf-8")
+    for module in ("scan_microsoft", "judge.apps", "judge.linux"):
+        assert f"from kisa_secmatch.{module} import" in scan, module
 
 
 def test_documents_show_existing_figures_with_descriptions() -> None:

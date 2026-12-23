@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520" role="img" aria-labelledby="t d">
 <title id="t">판정 경로와 결과</title>
-<desc id="d">설치 목록 한 대와 KISA 공지의 CVE를 scan.py가 받아, Microsoft 제품, 일반 프로그램, Linux 패키지의 세 경로로 나눠 판정한다. 결과는 업데이트 필요, 수정 버전이 아직 없음, 확인 필요, 비교하지 못한 프로그램으로 한 화면에 모으고, 지난 알림과 달라진 것만 메일로 알린다.</desc>
+<desc id="d">scan.py가 설치 목록 한 대와 KISA 공지의 CVE를 받는다. Windows의 목록은 Microsoft 제품 경로와 일반 프로그램 경로로, Linux의 목록은 Linux 패키지 경로로 판정한다. 결과는 업데이트 필요, 수정 버전이 아직 없음, 확인 필요, 비교하지 못한 프로그램으로 한 화면에 모으고, 지난 알림 뒤 새로 생긴 것을 메일로 알린다.</desc>
 <style>text{font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR","Noto Sans CJK KR",sans-serif;fill:#0c0f1a}
 .bg{fill:#fff}.zone{fill:#eef2ff}.zt{font-weight:700}
 .box,.end{fill:#fff;stroke:#8b95b5}.end{stroke-dasharray:4 3}
@@ -16,7 +16,7 @@ text{fill:#eef1fb}.bg{fill:#0a0d18}.zone{fill:#131a30}
 .main-t,.main-s,.hot-t,.hot-s{fill:#fff}
 .ar{stroke:#eef1fb}.hd{fill:#eef1fb}.lb{fill:#aab3cf}
 }</style>
-<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="hd"/></marker></defs>
+<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="hd"/></marker></defs>
 <rect width="800" height="520" class="bg"/>
 <rect x="10" y="10" width="380" height="56" rx="4" class="file"/>
 <text x="200" y="33.5" class="file-t" text-anchor="middle" font-size="14">설치 목록 한 대</text>
@@ -27,20 +27,23 @@ text{fill:#eef1fb}.bg{fill:#0a0d18}.zone{fill:#131a30}
 <polyline points="200,66 200,102" class="ar" marker-end="url(#head)"/>
 <polyline points="600,66 600,102" class="ar" marker-end="url(#head)"/>
 <rect x="10" y="104" width="780" height="40" rx="4" class="main"/>
-<text x="400" y="129" class="main-t" text-anchor="middle" font-size="14">scan.py: 한 대씩 판정</text>
+<text x="400" y="129" class="main-t" text-anchor="middle" font-size="14">scan.py: 한 대씩, 운영체제에 맞는 경로로 판정</text>
 <polyline points="133,144 133,180" class="ar" marker-end="url(#head)"/>
+<text x="142" y="167" class="lb" text-anchor="start" font-size="13">Windows 목록</text>
 <rect x="10" y="182" width="246" height="100" rx="4" class="main"/>
 <text x="133" y="218" class="main-t" text-anchor="middle" font-size="14">scan_microsoft.py</text>
 <text x="133" y="237" class="main-s" text-anchor="middle" font-size="13">Windows, Office, Edge 등</text>
 <text x="133" y="256" class="main-s" text-anchor="middle" font-size="13">Microsoft 자료와 비교</text>
 <polyline points="133,282 133,318" class="ar" marker-end="url(#head)"/>
 <polyline points="400,144 400,180" class="ar" marker-end="url(#head)"/>
+<text x="409" y="167" class="lb" text-anchor="start" font-size="13">Windows 목록</text>
 <rect x="277" y="182" width="246" height="100" rx="4" class="main"/>
 <text x="400" y="218" class="main-t" text-anchor="middle" font-size="14">judge/apps.py</text>
-<text x="400" y="237" class="main-s" text-anchor="middle" font-size="13">일반 프로그램</text>
+<text x="400" y="237" class="main-s" text-anchor="middle" font-size="13">Windows의 일반 프로그램</text>
 <text x="400" y="256" class="main-s" text-anchor="middle" font-size="13">CVE 원본 범위와 KISA 표</text>
 <polyline points="400,282 400,318" class="ar" marker-end="url(#head)"/>
 <polyline points="667,144 667,180" class="ar" marker-end="url(#head)"/>
+<text x="676" y="167" class="lb" text-anchor="start" font-size="13">Linux 목록</text>
 <rect x="544" y="182" width="246" height="100" rx="4" class="main"/>
 <text x="667" y="218" class="main-t" text-anchor="middle" font-size="14">judge/linux.py</text>
 <text x="667" y="237" class="main-s" text-anchor="middle" font-size="13">Ubuntu, Debian, Rocky 패키지</text>
@@ -60,7 +63,7 @@ text{fill:#eef1fb}.bg{fill:#0a0d18}.zone{fill:#131a30}
 <text x="686.5" y="381.5" class="end-t" text-anchor="middle" font-size="14">비교하지 못한 프로그램</text>
 <text x="686.5" y="400.5" class="end-s" text-anchor="middle" font-size="13">대응표에 없음</text>
 <polyline points="170,432 170,468" class="ar" marker-end="url(#head)"/>
-<text x="182" y="456" class="lb" text-anchor="start" font-size="13">지난 알림과 달라진 것만</text>
+<text x="182" y="456" class="lb" text-anchor="start" font-size="13">지난 알림 뒤 새로 생긴 것</text>
 <rect x="10" y="470" width="320" height="40" rx="4" class="main"/>
 <text x="170" y="495" class="main-t" text-anchor="middle" font-size="14">notify/: 메일 알림</text>
 </svg>

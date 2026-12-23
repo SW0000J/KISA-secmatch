@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 730" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 760" role="img" aria-labelledby="t d">
 <title id="t">kisa-secmatch의 전체 구조</title>
-<desc id="d">VM과 PC가 설치 목록을 수집해 관제 노드의 업로드 폴더에 SFTP로 올린다. 관제 노드의 kisa-secmatch가 올라온 목록을 읽고, 바깥에서 취약점 자료를 받아 판정한 뒤, 결과 화면을 만들고 메일로 알린다. 관제 노드에서 VM으로 가는 연결은 없다.</desc>
+<desc id="d">VM과 PC의 예약 실행이 kisa-sec-send를 부르고, kisa-sec-send가 kisa-sec-collect로 설치 목록을 수집해 관제 노드의 업로드 폴더에 SFTP로 올린다. 관제 노드의 kisa-secmatch가 올라온 목록을 읽고, 바깥에서 취약점 자료를 받아 판정한 뒤, 결과 화면을 만들고 메일로 알린다. 관제 노드에서 VM으로 가는 연결은 없다.</desc>
 <style>text{font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR","Noto Sans CJK KR",sans-serif;fill:#0c0f1a}
 .bg{fill:#fff}.zone{fill:#eef2ff}.zt{font-weight:700}
 .box,.end{fill:#fff;stroke:#8b95b5}.end{stroke-dasharray:4 3}
@@ -16,40 +16,42 @@ text{fill:#eef1fb}.bg{fill:#0a0d18}.zone{fill:#131a30}
 .main-t,.main-s,.hot-t,.hot-s{fill:#fff}
 .ar{stroke:#eef1fb}.hd{fill:#eef1fb}.lb{fill:#aab3cf}
 }</style>
-<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="hd"/></marker></defs>
-<rect width="800" height="730" class="bg"/>
-<rect x="10" y="322" width="560" height="398" rx="6" class="zone"/><text x="24" y="346" class="zt" font-size="15">관제 노드</text>
-<rect x="10" y="10" width="246" height="246" rx="6" class="zone"/><text x="24" y="34" class="zt" font-size="15">Linux VM</text>
+<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="hd"/></marker></defs>
+<rect width="800" height="760" class="bg"/>
+<rect x="10" y="332" width="560" height="418" rx="6" class="zone"/><text x="24" y="356" class="zt" font-size="15">관제 노드</text>
+<rect x="10" y="10" width="246" height="256" rx="6" class="zone"/><text x="24" y="34" class="zt" font-size="15">Linux VM</text>
 <rect x="30" y="46" width="206" height="50" rx="4" class="box"/>
 <text x="133" y="66.5" class="box-t" text-anchor="middle" font-size="14">예약 실행 (10분마다)</text>
 <text x="133" y="85.5" class="box-s" text-anchor="middle" font-size="13">systemd 타이머 또는 cron</text>
 <polyline points="133,96 133,114" class="ar" marker-end="url(#head)"/>
 <rect x="30" y="116" width="206" height="50" rx="4" class="main"/>
 <text x="133" y="136.5" class="main-t" text-anchor="middle" font-size="14">kisa-sec-send.sh</text>
-<text x="133" y="155.5" class="main-s" text-anchor="middle" font-size="13">08:00 뒤 하루 한 번</text>
-<polyline points="133,166 133,184" class="ar" marker-end="url(#head)"/>
-<rect x="30" y="186" width="206" height="50" rx="4" class="main"/>
-<text x="133" y="206.5" class="main-t" text-anchor="middle" font-size="14">kisa-sec-collect.sh</text>
-<text x="133" y="225.5" class="main-s" text-anchor="middle" font-size="13">설치 목록 수집</text>
-<polyline points="133,256 133,354" class="ar" marker-end="url(#head)"/>
-<text x="142" y="292" class="lb" text-anchor="start" font-size="13">SFTP (22번 포트)</text>
-<text x="142" y="310" class="lb" text-anchor="start" font-size="13">공개키, 올리기만</text>
-<rect x="277" y="10" width="246" height="246" rx="6" class="zone"/><text x="291" y="34" class="zt" font-size="15">Windows PC와 서버</text>
+<text x="133" y="155.5" class="main-s" text-anchor="middle" font-size="13">한국 시각 08:00 뒤 하루 한 번</text>
+<polyline points="133,166 133,194" class="ar" marker-end="url(#head)"/>
+<text x="142" y="185" class="lb" text-anchor="start" font-size="13">부름</text>
+<rect x="30" y="196" width="206" height="50" rx="4" class="main"/>
+<text x="133" y="216.5" class="main-t" text-anchor="middle" font-size="14">kisa-sec-collect.sh</text>
+<text x="133" y="235.5" class="main-s" text-anchor="middle" font-size="13">설치 목록 수집</text>
+<polyline points="133,266 133,364" class="ar" marker-end="url(#head)"/>
+<text x="142" y="302" class="lb" text-anchor="start" font-size="13">SFTP (22번 포트)</text>
+<text x="142" y="320" class="lb" text-anchor="start" font-size="13">send가 공개키로 올림</text>
+<rect x="277" y="10" width="246" height="256" rx="6" class="zone"/><text x="291" y="34" class="zt" font-size="15">Windows PC와 서버</text>
 <rect x="297" y="46" width="206" height="50" rx="4" class="box"/>
 <text x="400" y="66.5" class="box-t" text-anchor="middle" font-size="14">예약 실행 (10분마다)</text>
 <text x="400" y="85.5" class="box-s" text-anchor="middle" font-size="13">작업 스케줄러</text>
 <polyline points="400,96 400,114" class="ar" marker-end="url(#head)"/>
 <rect x="297" y="116" width="206" height="50" rx="4" class="main"/>
 <text x="400" y="136.5" class="main-t" text-anchor="middle" font-size="14">kisa-sec-send.ps1</text>
-<text x="400" y="155.5" class="main-s" text-anchor="middle" font-size="13">08:00 뒤 하루 한 번</text>
-<polyline points="400,166 400,184" class="ar" marker-end="url(#head)"/>
-<rect x="297" y="186" width="206" height="50" rx="4" class="main"/>
-<text x="400" y="206.5" class="main-t" text-anchor="middle" font-size="14">kisa-sec-collect.ps1</text>
-<text x="400" y="225.5" class="main-s" text-anchor="middle" font-size="13">설치 목록 수집</text>
-<polyline points="400,256 400,354" class="ar" marker-end="url(#head)"/>
-<text x="409" y="292" class="lb" text-anchor="start" font-size="13">SFTP (22번 포트)</text>
-<text x="409" y="310" class="lb" text-anchor="start" font-size="13">공개키, 올리기만</text>
-<rect x="544" y="10" width="246" height="246" rx="6" class="zone"/><text x="558" y="34" class="zt" font-size="15">직접 옮기는 서버</text>
+<text x="400" y="155.5" class="main-s" text-anchor="middle" font-size="13">한국 시각 08:00 뒤 하루 한 번</text>
+<polyline points="400,166 400,194" class="ar" marker-end="url(#head)"/>
+<text x="409" y="185" class="lb" text-anchor="start" font-size="13">부름</text>
+<rect x="297" y="196" width="206" height="50" rx="4" class="main"/>
+<text x="400" y="216.5" class="main-t" text-anchor="middle" font-size="14">kisa-sec-collect.ps1</text>
+<text x="400" y="235.5" class="main-s" text-anchor="middle" font-size="13">설치 목록 수집</text>
+<polyline points="400,266 400,364" class="ar" marker-end="url(#head)"/>
+<text x="409" y="302" class="lb" text-anchor="start" font-size="13">SFTP (22번 포트)</text>
+<text x="409" y="320" class="lb" text-anchor="start" font-size="13">send가 공개키로 올림</text>
+<rect x="544" y="10" width="246" height="256" rx="6" class="zone"/><text x="558" y="34" class="zt" font-size="15">직접 옮기는 서버</text>
 <rect x="564" y="46" width="206" height="50" rx="4" class="box"/>
 <text x="667" y="66.5" class="box-t" text-anchor="middle" font-size="14">사람이 직접 실행</text>
 <text x="667" y="85.5" class="box-s" text-anchor="middle" font-size="13">망이 막힌 서버 등</text>
@@ -57,39 +59,40 @@ text{fill:#eef1fb}.bg{fill:#0a0d18}.zone{fill:#131a30}
 <rect x="564" y="116" width="206" height="50" rx="4" class="main"/>
 <text x="667" y="136.5" class="main-t" text-anchor="middle" font-size="14">kisa-sec-collect</text>
 <text x="667" y="155.5" class="main-s" text-anchor="middle" font-size="13">.sh 또는 .ps1</text>
-<polyline points="667,166 667,184" class="ar" marker-end="url(#head)"/>
-<rect x="564" y="186" width="206" height="50" rx="4" class="file"/>
-<text x="667" y="206.5" class="file-t" text-anchor="middle" font-size="14">kisa-sec-inventory.tsv</text>
-<text x="667" y="225.5" class="file-s" text-anchor="middle" font-size="13">수집 결과 파일</text>
-<polyline points="667,256 667,456 552,456" class="ar da" marker-end="url(#head)"/>
-<text x="676" y="292" class="lb" text-anchor="start" font-size="13">파일을 옮겨</text>
-<text x="676" y="310" class="lb" text-anchor="start" font-size="13">--inventory</text>
-<rect x="30" y="356" width="520" height="50" rx="4" class="file"/>
-<text x="290" y="376.5" class="file-t" text-anchor="middle" font-size="14">업로드 폴더</text>
-<text x="290" y="395.5" class="file-s" text-anchor="middle" font-size="13">VM마다 계정 하나, 자기 폴더에 쓰기만</text>
-<polyline points="290,406 290,438" class="ar" marker-end="url(#head)"/>
-<text x="300" y="427" class="lb" text-anchor="start" font-size="13">--uploads</text>
-<rect x="30" y="440" width="520" height="160" rx="4" class="main"/>
-<rect x="30" y="440" width="520" height="76" rx="4" class="main"/>
-<text x="290" y="473.5" class="main-t" text-anchor="middle" font-size="14">kisa-secmatch</text>
-<text x="290" y="492.5" class="main-s" text-anchor="middle" font-size="13">읽기 → 받기 → 판정 → 결과</text>
-<rect x="150" y="524" width="280" height="56" rx="4" class="box"/>
-<text x="290" y="547.5" class="box-t" text-anchor="middle" font-size="14">Grype</text>
-<text x="290" y="566.5" class="box-s" text-anchor="middle" font-size="13">Linux 패키지를 배포판 자료와 비교</text>
-<polyline points="290,600 290,638" class="ar" marker-end="url(#head)"/>
-<text x="300" y="624" class="lb" text-anchor="start" font-size="13">저장</text>
-<rect x="30" y="640" width="520" height="62" rx="4" class="file"/>
-<text x="290" y="666.5" class="file-t" text-anchor="middle" font-size="14">data/</text>
-<text x="290" y="685.5" class="file-s" text-anchor="middle" font-size="13">report.html (결과 화면), logs/, 받은 자료</text>
-<rect x="624" y="476" width="166" height="76" rx="4" class="box"/>
-<text x="707" y="500" class="box-t" text-anchor="middle" font-size="14">취약점 자료</text>
-<text x="707" y="519" class="box-s" text-anchor="middle" font-size="13">KISA 공지, KNVD, CVE</text>
-<text x="707" y="538" class="box-s" text-anchor="middle" font-size="13">Microsoft, Grype</text>
-<polyline points="550,514 622,514" class="ar" marker-end="url(#head)"/>
-<text x="586" y="504" class="lb" text-anchor="middle" font-size="13">받기</text>
-<rect x="624" y="562" width="166" height="56" rx="4" class="box"/>
-<text x="707" y="585.5" class="box-t" text-anchor="middle" font-size="14">메일 서버</text>
-<text x="707" y="604.5" class="box-s" text-anchor="middle" font-size="13">새 취약점 알림</text>
-<polyline points="550,590 622,590" class="ar" marker-end="url(#head)"/>
-<text x="586" y="578" class="lb" text-anchor="middle" font-size="13">--notify</text>
+<polyline points="667,166 667,194" class="ar" marker-end="url(#head)"/>
+<rect x="564" y="196" width="206" height="50" rx="4" class="file"/>
+<text x="667" y="216.5" class="file-t" text-anchor="middle" font-size="14">수집 결과 파일</text>
+<text x="667" y="235.5" class="file-s" text-anchor="middle" font-size="13">server.tsv 등</text>
+<polyline points="667,266 667,468 552,468" class="ar da" marker-end="url(#head)"/>
+<text x="676" y="302" class="lb" text-anchor="start" font-size="13">파일을 옮겨</text>
+<text x="676" y="320" class="lb" text-anchor="start" font-size="13">--inventory</text>
+<rect x="30" y="366" width="520" height="50" rx="4" class="file"/>
+<text x="290" y="386.5" class="file-t" text-anchor="middle" font-size="14">업로드 폴더</text>
+<text x="290" y="405.5" class="file-s" text-anchor="middle" font-size="13">VM마다 계정 하나, 자기 폴더에 쓰기만</text>
+<polyline points="290,416 290,448" class="ar" marker-end="url(#head)"/>
+<text x="300" y="437" class="lb" text-anchor="start" font-size="13">--uploads로 읽음</text>
+<rect x="30" y="450" width="520" height="180" rx="4" class="main"/>
+<text x="290" y="480" class="main-t" text-anchor="middle" font-size="14">kisa-secmatch</text>
+<text x="290" y="499" class="main-s" text-anchor="middle" font-size="13">읽기 → 받기 → 판정 → 결과</text>
+<text x="290" y="518" class="main-s" text-anchor="middle" font-size="13">자기 자신도 점검. 정기 점검(09:00)은 사람이 등록</text>
+<rect x="150" y="548" width="280" height="56" rx="4" class="box"/>
+<text x="290" y="571.5" class="box-t" text-anchor="middle" font-size="14">Grype</text>
+<text x="290" y="590.5" class="box-s" text-anchor="middle" font-size="13">Linux 패키지를 배포판 자료와 비교</text>
+<polyline points="290,630 290,668" class="ar" marker-end="url(#head)"/>
+<text x="300" y="654" class="lb" text-anchor="start" font-size="13">저장</text>
+<rect x="30" y="670" width="520" height="62" rx="4" class="file"/>
+<text x="290" y="696.5" class="file-t" text-anchor="middle" font-size="14">data/</text>
+<text x="290" y="715.5" class="file-s" text-anchor="middle" font-size="13">report.html (결과 화면), logs/, 받은 자료</text>
+<rect x="624" y="486" width="166" height="96" rx="4" class="box"/>
+<text x="707" y="510.5" class="box-t" text-anchor="middle" font-size="14">취약점 자료</text>
+<text x="707" y="529.5" class="box-s" text-anchor="middle" font-size="13">KISA 공지, KNVD, CVE</text>
+<text x="707" y="548.5" class="box-s" text-anchor="middle" font-size="13">Microsoft, Grype</text>
+<text x="707" y="567.5" class="box-s" text-anchor="middle" font-size="13">실제 악용 목록</text>
+<polyline points="550,534 622,534" class="ar" marker-end="url(#head)"/>
+<text x="586" y="524" class="lb" text-anchor="middle" font-size="13">받기</text>
+<rect x="624" y="592" width="166" height="56" rx="4" class="box"/>
+<text x="707" y="615.5" class="box-t" text-anchor="middle" font-size="14">메일 서버</text>
+<text x="707" y="634.5" class="box-s" text-anchor="middle" font-size="13">새 취약점 알림</text>
+<polyline points="550,620 622,620" class="ar" marker-end="url(#head)"/>
+<text x="586" y="608" class="lb" text-anchor="middle" font-size="13">--notify</text>
 </svg>

@@ -8,7 +8,7 @@
 
 <p align="center"><img src="guide/images/overview.svg" alt="VM과 PC가 설치 목록을 관제 노드에 올리고 관제 노드가 판정해 결과 화면과 메일을 만드는 전체 구조" width="760"></p>
 
-파란 상자가 이 저장소의 실행 파일이고, 화살표는 연결을 시작하는 방향입니다. 관제 노드에서 VM으로 가는 화살표는 없습니다.
+파란 상자가 이 저장소의 실행 파일입니다. 컴퓨터 사이의 화살표는 연결을 시작하는 쪽에서 나갑니다. 관제 노드에서 VM으로 가는 화살표는 없습니다. 예약 실행이 `kisa-sec-send`를 부르고, `kisa-sec-send`가 `kisa-sec-collect`를 부른 뒤 올립니다.
 
 보내는 쪽에는 Python이 없습니다. 셸 스크립트(Linux)와 PowerShell 스크립트(Windows)가 설치 목록을 [정해진 형식](shared/INVENTORY-FORMAT.md)의 파일로 만들어 올립니다. 판정은 모두 관제 노드의 Python 코드가 합니다.
 
@@ -244,7 +244,7 @@ versions --> (없음)
 
 <p align="center"><img src="guide/images/judging.svg" alt="설치 목록 한 대를 Microsoft 제품, 일반 프로그램, Linux 패키지의 세 경로로 판정해 한 화면에 모으는 그림" width="760"></p>
 
-판정 경로는 셋이고 결과 화면은 하나입니다. 같은 프로그램이라도 운영체제와 받은 곳에 따라 수정된 버전 번호가 달라서 경로를 나눕니다.
+판정 경로는 셋이고 결과 화면은 하나입니다. 한 대는 운영체제에 따라 Windows의 두 경로나 Linux의 한 경로를 거칩니다. 같은 프로그램이라도 운영체제와 받은 곳에 따라 수정된 버전 번호가 달라서 경로를 나눕니다.
 
 ### 점검 (`kisa-secmatch --uploads 폴더 --notify`)
 
@@ -365,5 +365,5 @@ notify.deliver
 | 명령이나 옵션의 이름을 바꿈 | `README.md`, `guide/`의 명령 (`test_guides.py`가 확인) |
 | 화면에 나오는 문구나 종료 코드를 바꿈 | `guide/deploy.md`의 "기대하는 결과", `guide/cli.md`의 종료 코드 표 |
 | 적용 순서가 달라지는 기능을 더함 | `guide/deploy.md`의 단계와 되돌리기 표 |
-| 지원 OS를 더함 | `guide/os.md`의 전체 표, `README.md`의 요약 표, 그 시험 |
+| 지원 OS를 더함 | `guide/os.md`의 전체 표와 `README.md`의 요약 표(두 표가 맞는지 `test_guides.py`가 확인), 배포판 시험 |
 | 구조나 판정 경로가 바뀜 | `scripts/make_figures.py`를 고쳐 그림을 다시 만듦 |

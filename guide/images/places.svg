@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 424" role="img" aria-labelledby="t d">
 <title id="t">저장소의 폴더와 놓이는 곳</title>
-<desc id="d">collector 폴더의 스크립트는 VM과 PC에 복사해 --setup으로 설치한다. src 폴더의 프로그램은 관제 노드에서 저장소를 받아 uv로 실행한다. 관제 노드의 시스템 설정은 upload server가 만든 스크립트를 사람이 실행해 바꾼다. 문서와 시험은 설치하지 않는다.</desc>
+<desc id="d">collector 폴더의 스크립트는 VM과 PC에 복사해 --setup으로 설치한다. 관제 노드는 저장소 전체를 받아 src 폴더의 프로그램을 uv로 실행한다. 관제 노드의 시스템 설정은 upload server가 만든 스크립트를 사람이 실행해 바꾼다. 문서와 시험은 따로 설치하지 않는다.</desc>
 <style>text{font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR","Noto Sans CJK KR",sans-serif;fill:#0c0f1a}
 .bg{fill:#fff}.zone{fill:#eef2ff}.zt{font-weight:700}
 .box,.end{fill:#fff;stroke:#8b95b5}.end{stroke-dasharray:4 3}
@@ -16,7 +16,7 @@ text{fill:#eef1fb}.bg{fill:#0a0d18}.zone{fill:#131a30}
 .main-t,.main-s,.hot-t,.hot-s{fill:#fff}
 .ar{stroke:#eef1fb}.hd{fill:#eef1fb}.lb{fill:#aab3cf}
 }</style>
-<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="hd"/></marker></defs>
+<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="hd"/></marker></defs>
 <rect width="800" height="424" class="bg"/>
 <rect x="10" y="10" width="300" height="404" rx="6" class="zone"/><text x="24" y="34" class="zt" font-size="15">저장소</text>
 <rect x="30" y="44" width="260" height="62" rx="4" class="main"/>
@@ -39,16 +39,16 @@ text{fill:#eef1fb}.bg{fill:#0a0d18}.zone{fill:#131a30}
 <text x="630" y="179.5" class="box-s" text-anchor="middle" font-size="13">%LOCALAPPDATA%\kisa-secmatch\send</text>
 <rect x="470" y="214" width="320" height="82" rx="4" class="box"/>
 <text x="630" y="241" class="box-t" text-anchor="middle" font-size="14">관제 노드</text>
-<text x="630" y="260" class="box-s" text-anchor="middle" font-size="13">받은 저장소 폴더와 data/</text>
-<text x="630" y="279" class="box-s" text-anchor="middle" font-size="13">/srv/kisa-upload/, sshd 설정</text>
+<text x="630" y="260" class="box-s" text-anchor="middle" font-size="13">받은 저장소 전체와 data/</text>
+<text x="630" y="279" class="box-s" text-anchor="middle" font-size="13">/srv/kisa-upload/ (Linux), sshd 설정</text>
 <rect x="470" y="314" width="320" height="62" rx="4" class="end"/>
-<text x="630" y="340.5" class="end-t" text-anchor="middle" font-size="14">설치하지 않음</text>
-<text x="630" y="359.5" class="end-s" text-anchor="middle" font-size="13">읽거나 개발할 때만</text>
+<text x="630" y="340.5" class="end-t" text-anchor="middle" font-size="14">따로 설치하지 않음</text>
+<text x="630" y="359.5" class="end-s" text-anchor="middle" font-size="13">저장소에 함께 있음</text>
 <polyline points="290,75 468,75" class="ar" marker-end="url(#head)"/>
 <text x="379" y="67" class="lb" text-anchor="middle" font-size="13">복사 뒤 --setup</text>
 <polyline points="290,165 468,165" class="ar" marker-end="url(#head)"/>
 <text x="379" y="157" class="lb" text-anchor="middle" font-size="13">복사 뒤 -Setup</text>
 <polyline points="290,255 468,255" class="ar" marker-end="url(#head)"/>
-<text x="379" y="247" class="lb" text-anchor="middle" font-size="13">git clone, uv run</text>
+<text x="379" y="247" class="lb" text-anchor="middle" font-size="13">저장소를 받아 uv run</text>
 <polyline points="290,345 468,345" class="ar da" marker-end="url(#head)"/>
 </svg>
