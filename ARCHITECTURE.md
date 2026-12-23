@@ -177,6 +177,7 @@ flowchart TD
 | `tests/unit/` | Docker 없이 도는 시험 |
 | `tests/integration/` | 실제 배포판 컨테이너에서 도는 시험 |
 | `tests/windows/` | GitHub의 Windows 머신에서만 도는 시험 |
+| `tests/vm/` | GitHub 머신 안에 실제 가상 머신을 띄워 도는 시험 (SELinux, CentOS 7의 systemd). 관련 파일이 바뀔 때와 매주 한 번 |
 
 ## 문서
 

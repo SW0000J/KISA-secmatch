@@ -189,11 +189,11 @@ systemctl --user list-timers kisa-secmatch.timer
 
 ## 실제 서버에서만 알 수 있는 것
 
-이 도구의 자동 시험은 컨테이너와 GitHub의 머신에서 돕니다. 아래는 실제 서버에서 처음 확인하게 되는 것입니다.
+이 도구의 자동 시험은 컨테이너와 GitHub의 머신, 그리고 GitHub 머신 안에 띄운 가상 머신 두 대(SELinux가 켜진 Rocky 9 관제 노드, CentOS 7)에서 돕니다. 아래는 실제 서버에서 처음 확인하게 되는 것입니다.
 
 | 항목 | 증상 | 확인 방법 | 대처 |
 |---|---|---|---|
-| Rocky 관제 노드의 SELinux | VM의 `--now`가 종료 코드 6 (막히는 곳에 따라 4나 5) | `sudo ausearch -m avc -ts recent` | 시험하지 못한 항목입니다. 거부 기록이 나오면 그 내용을 알려 주세요 |
+| 관제 노드의 SELinux | VM의 `--now`가 종료 코드 6 (막히는 곳에 따라 4나 5) | `sudo ausearch -m avc -ts recent` | Rocky 9의 기본 정책과 기본 로그인 매핑에서는 설정 없이 되는 것을 실제 가상 머신으로 확인했습니다. 업로드 폴더에 새 파일시스템을 마운트했다면 `sudo restorecon -R /srv/kisa-upload`를 권합니다. Rocky 8, 직접 고친 정책, 로그인 매핑을 바꾼 서버에서 거부 기록이 나오면 그 내용을 알려 주세요. SELinux를 끄지는 마세요 |
 | NAT | 등록했는데 종료 코드 5 | 관제 노드 sshd 기록의 접속 주소 (`journalctl -u sshd`, Ubuntu는 `-u ssh`) | `data/vms.txt`의 주소를 그 주소로 고치고 `upload add`. 여러 VM이 주소 하나를 쓰면 대역으로 적음 |
 | linger 권한 | `--setup`이 `cron`을 고르거나 관리자에게 부탁하라고 알림 | `loginctl show-user 계정 --property=Linger` | 관리자가 `sudo loginctl enable-linger 계정` 뒤 `--setup`을 다시 실행. cron으로 두어도 됨 |
 | 프록시 | 관제 노드가 자료를 받지 못함 | `data/logs/날짜.log` | 직접 실행할 때는 `export HTTPS_PROXY=주소`, 정기 점검은 service 파일에 `Environment=HTTPS_PROXY=주소` |

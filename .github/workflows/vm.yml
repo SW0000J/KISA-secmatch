@@ -1,0 +1,63 @@
+name: VM 시험
+
+# 실제 커널과 systemd가 도는 가상 머신에서 컨테이너로 볼 수 없는 것을 확인한다
+# (SELinux가 켜진 Rocky 9 관제 노드, CentOS 7의 systemd 219). 배포판의 공식 클라우드
+# 이미지를 받고 시간이 걸리므로, 관련 파일이 바뀔 때와 매주 한 번만 돈다.
+on:
+  pull_request:
+    paths:
+      - collector/linux/**
+      - src/kisa_secmatch/upload/**
+      - tests/vm/**
+      - .github/workflows/vm.yml
+  workflow_dispatch:
+  schedule:
+    # 이미지나 GitHub 머신이 바뀌어 깨지는 것을 일찍 안다. 매주 월요일.
+    - cron: "37 1 * * 1"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON: "3.12"
+  PYTHONUTF8: "1"
+
+jobs:
+  vm:
+    name: VM 시험 (Rocky 9 SELinux, CentOS 7)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # 일회용 머신에서 일반 계정이 KVM을 쓰게 한다.
+      - name: KVM 켜기
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: QEMU 설치
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            qemu-system-x86 qemu-utils cloud-image-utils genisoimage >/dev/null
+          qemu-system-x86_64 --version | head -n 1
+      # 이미지는 시험이 SHA-256을 확인한 뒤에만 쓴다. 이름과 해시는 시험 파일에 있다.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/vm-images
+          # 이미지를 바꾸면 이 이름도 바꾼다(해시의 앞 여덟 자리).
+          key: vm-images-rocky9-4f88f420-centos7-8540fcfb
+      - run: uv run --locked pytest tests/vm -s
+        env:
+          KISA_SEC_VM: "1"
+          KISA_SEC_VM_IMAGES: /home/runner/vm-images
