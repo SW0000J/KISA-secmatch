@@ -460,6 +460,16 @@ def test_status_and_cron_install_and_uninstall(lab: Lab) -> None:
     vm = lab.name("d12")
     status = sender(vm, f"{SEND} --status")
     assert status.returncode == 0 and "debian12" in status.stdout
+    # 보내는 스크립트의 버전은 수집 스크립트, pyproject.toml과 같다.
+    version = next(
+        line for line in status.stdout.splitlines() if line.startswith("Version: ")
+    )
+    collected = root(
+        vm,
+        "sh /kisa/kisa-sec-collect.sh /tmp/v.tsv >/dev/null"
+        " && grep -m1 '^#collector' /tmp/v.tsv",
+    )
+    assert collected.split()[1] == version.split()[1]
     setup = sender(
         vm,
         f"sh /kisa/kisa-sec-send.sh --setup {lab.control_ip['ubuntu']} "

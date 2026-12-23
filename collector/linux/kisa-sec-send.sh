@@ -15,6 +15,8 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
 export PATH LC_ALL
 
+# kisa-sec-collect.sh, pyproject.toml과 같은 값이다.
+VERSION=0.1.0
 EXIT_CONFIG=2
 EXIT_COLLECT=3
 EXIT_CONNECT=4
@@ -491,6 +493,7 @@ name=$name"
 status() {
   read_conf
   now=$(now_epoch)
+  say "Version: $VERSION"
   say "Control node: $host port $port, account kisa-$name"
   say "Key: $(ssh-keygen -lf "$config/upload_key.pub" | cut -d ' ' -f 2)"
   say "Schedule: $(cat "$state/schedule" 2>/dev/null || echo unknown)"

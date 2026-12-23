@@ -97,6 +97,8 @@ class Inventory:
     updates: frozenset[str]
     warnings: tuple[str, ...]
     components: tuple[Component, ...] = ()
+    # 수집 스크립트의 버전("0.1.0"). 없거나 형식이 다르면 빈 문자열이다. VM이 쓰는 값이다.
+    collector: str = ""
 
 
 # 운영체제마다 이 컴퓨터를 수집하는 스크립트. 저장소 최상위 기준이다.
@@ -204,7 +206,16 @@ def parse_inventory(text: str) -> Inventory:
         updates=frozenset(row[1] for row in rows if row[0] == "kb"),
         warnings=warnings,
         components=tuple(Component(*row[1:]) for row in rows if row[0] == "comp"),
+        collector=_collector(header.get("#collector", [])),
     )
+
+
+def _collector(values: list[str]) -> str:
+    if len(values) == 1 and re.fullmatch(
+        r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", values[0]
+    ):
+        return values[0]
+    return ""
 
 
 def _read_system(row: list[str]) -> WindowsInfo | LinuxInfo:

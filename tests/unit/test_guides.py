@@ -18,6 +18,7 @@ DOCUMENTS = [
     ROOT / "README.md",
     ROOT / "ARCHITECTURE.md",
     ROOT / "CONTRIBUTING.md",
+    ROOT / "CHANGELOG.md",
     *sorted((ROOT / "guide").glob("*.md")),
 ]
 SEND_SH = (ROOT / "collector/linux/kisa-sec-send.sh").read_text(encoding="utf-8")
@@ -77,7 +78,9 @@ def test_documented_tool_command_is_accepted(document: str, arguments: str) -> N
     try:
         parser.parse_args(words)
     except SystemExit as error:
-        pytest.fail(f"{document}: kisa-secmatch {arguments} (종료 {error.code})")
+        # --version처럼 출력하고 0으로 끝나는 옵션은 받아들인 것이다.
+        if error.code != 0 or words != ["--version"]:
+            pytest.fail(f"{document}: kisa-secmatch {arguments} (종료 {error.code})")
 
 
 def script_options(pattern: str, option: str) -> set[str]:
@@ -122,6 +125,17 @@ def anchors(path: Path) -> set[str]:
             name = re.sub(r"[^\w\- ]", "", match[1].lower()).replace(" ", "-")
             found.add(name)
     return found
+
+
+def test_update_guide_matches_the_scripts() -> None:
+    """업데이트 안내가 말하는 버전 표시와 옵션이 실제로 있다."""
+    guide = text_of(ROOT / "guide/update.md")
+    assert "`Version:` 줄" in guide and "--new-key" in guide
+    assert 'say "Version: $VERSION"' in SEND_SH
+    assert 'Write-Output "Version: $Version"' in SEND_PS1
+    assert "--new-key)" in SEND_SH and "$NewKey" in SEND_PS1
+    assert '"스크립트"' in guide
+    assert "스크립트" in text_of(ROOT / "src/kisa_secmatch/upload/command.py")
 
 
 def test_links_between_documents_work() -> None:

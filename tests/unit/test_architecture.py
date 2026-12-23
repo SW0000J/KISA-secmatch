@@ -183,7 +183,7 @@ def test_code_map_lists_every_file_and_named_functions_exist() -> None:
     listed = set(re.findall(r"^\| `([\w/]+\.py)` \|", code_map, flags=re.MULTILINE))
     actual = {path.relative_to(SOURCE).as_posix() for path in modules().values()}
     # 꾸러미 설명만 있는 __init__.py는 지도에 적지 않는다.
-    empty = {"__init__.py", "feeds/__init__.py", "judge/__init__.py"}
+    empty = {"feeds/__init__.py", "judge/__init__.py"}
     assert listed == actual - empty
     entries = text.split("## 진입점")[1].split("## 층")[0]
     for file, function in re.findall(

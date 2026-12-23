@@ -38,6 +38,8 @@ $RetrySoon = 540
 $RetryLater = 3540
 $LogLines = 500
 $Remote = 'kisa-sec-inventory.tsv'
+# Same value as kisa-sec-collect.ps1 and pyproject.toml.
+$Version = '0.1.0'
 $Alias = 'kisa-control'
 $TaskName = 'kisa-sec-send'
 $OpenSsh = Join-Path $env:WINDIR 'System32\OpenSSH'
@@ -346,7 +348,10 @@ function Invoke-Setup([string]$Server, [string]$HostKey, [int]$Port, [string]$Na
     Write-Text (Join-Path $Folder 'known_hosts') "$Alias $HostKey`n"
     if ([IO.Path]::GetFullPath($PSScriptRoot) -ne $Folder) {
         foreach ($script in 'kisa-sec-send.ps1', 'kisa-sec-collect.ps1') {
-            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination (Join-Path $Folder $script) -Force
+            # Copy to another name first so that a scheduled run never reads half a file.
+            $temporary = Join-Path $Folder "$script.new"
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination $temporary -Force
+            Move-Item -LiteralPath $temporary -Destination (Join-Path $Folder $script) -Force
         }
     }
     $scheduled = 'none'
@@ -376,6 +381,7 @@ function Invoke-Setup([string]$Server, [string]$HostKey, [int]$Port, [string]$Na
 
 function Show-Status {
     $settings = Read-SendConfig
+    Write-Output "Version: $Version"
     Write-Output "Control node: $($settings.host) port $($settings.port), account kisa-$($settings.name)"
     $print = Invoke-Native (Join-Path $OpenSsh 'ssh-keygen.exe') ('-lf ' + (ConvertTo-Argument (Join-Path $Folder 'upload_key.pub'))) 30
     Write-Output "Key: $(($print.Out.Trim() -split ' ')[1])"

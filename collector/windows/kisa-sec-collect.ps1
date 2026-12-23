@@ -5,7 +5,7 @@ param([Parameter(Mandatory = $true)][string]$OutFile)
 
 $ErrorActionPreference = 'Stop'
 $FormatVersion = '1'
-$CollectorVersion = '0.2.0'
+$CollectorVersion = '0.1.0'
 $ExitConfig = 2
 $ExitCollect = 3
 

@@ -108,7 +108,7 @@ flowchart TD
 | 파일 | 하는 일 |
 |---|---|
 | `report.py` | 판정 결과를 HTML로 만듦. 틀은 `templates/` |
-| `upload/__init__.py` | VM 목록을 검사하고, 올라온 수집 결과를 읽음 |
+| `upload/__init__.py` | VM 목록을 검사하고, 올라온 수집 결과를 읽음. 수집 스크립트가 받는 가장 낮은 버전(`MIN_COLLECTOR`)보다 오래됐는지 봄 |
 | `upload/linux.py` | Linux 관제 노드에서 관리자가 실행할 스크립트를 만듦 |
 | `upload/windows.py` | Windows 관제 노드에서 실행할 PowerShell 스크립트를 만듦 |
 
@@ -159,6 +159,7 @@ flowchart TD
 
 | 파일 | 하는 일 |
 |---|---|
+| `__init__.py` | 이 도구의 버전(`__version__`) |
 | `inventory.py` | 수집 결과의 글자를 해석하고 검사(`parse_inventory`). 이 컴퓨터의 수집 스크립트를 부름(`collect`) |
 | `models.py` | 여러 모듈이 함께 쓰는 자료형 (`Finding`, `Verdict`, `Notice` 등) |
 | `versions.py` | 제품마다 형식이 다른 버전 비교 |
@@ -187,6 +188,8 @@ flowchart TD
 |---|---|---|---|
 | `README.md` | 처음 보는 사람 | 무엇을 하는 도구인지, 구조, 빠른 시작, 지원 OS, 기능별 사용법 | `test_guides.py` |
 | `guide/deploy.md` | 실제 서버에 적용하는 사람 | 순서대로 따라 하는 점검표, 단계별 확인, 되돌리기 | `test_guides.py` |
+| `guide/update.md` | 새 버전으로 올리는 사람 | 관제 노드와 VM의 스크립트를 올리는 순서, 되돌리기 | `test_guides.py` |
+| `CHANGELOG.md` | 올릴지 정하는 사람 | 버전마다 바뀐 것과 업데이트할 때 할 일 | `test_version.py` |
 | `guide/upload.md`, `notify.md`, `linux.md`, `results.md` | 기능을 자세히 알려는 사람 | 기능별 설명 | `test_guides.py` |
 | `ARCHITECTURE.md` | 코드를 고치는 사람 | 층, 코드 지도, 의존 목록, 호출 순서 | `test_architecture.py` |
 | `CONTRIBUTING.md` | 기여하는 사람 | 개발 규칙 | `test_guides.py` (링크) |
@@ -203,7 +206,7 @@ flowchart TD
 ```text
 __main__ --> cli
 batch --> feeds.http, inventory, scan
-cli --> batch, feeds.http, feeds.kisa, grype, inventory, lock, models, notify, notify.command, notify.config, notify.outbox, output, report, runlog, scan, store, upload, upload.command
+cli --> batch, feeds.http, feeds.kisa, grype, inventory, kisa_secmatch, lock, models, notify, notify.command, notify.config, notify.outbox, output, report, runlog, scan, store, upload, upload.command
 feeds --> (없음)
 feeds.http --> store
 feeds.kisa --> feeds.http, models
@@ -235,7 +238,7 @@ notify.smtp --> notify.config
 output --> (없음)
 products --> inventory, versions
 report --> batch, inventory, judge.package_versions, judge.windows, models, scan, versions
-runlog --> marker
+runlog --> kisa_secmatch, marker
 scan --> feeds.http, feeds.kisa, feeds.vulns, grype, inventory, judge.apps, judge.linux, judge.linux_packages, judge.microsoft, models, products, scan_microsoft, versions
 scan_microsoft --> feeds.http, feeds.msrc, feeds.office, inventory, judge.apps, judge.microsoft, judge.windows, models, versions
 store --> (없음)
@@ -363,6 +366,8 @@ notify.deliver
 | 관제 노드 준비 스크립트 | `upload/linux.py`, `upload/windows.py` |
 | 보내는 때와 재시도 | `collector/linux/kisa-sec-send.sh`, `collector/windows/kisa-sec-send.ps1` |
 | 새 Python 파일을 더함 | 이 문서의 층 표, 코드 지도, 의존 목록 |
+| 버전을 올림 | `CHANGELOG.md`에 절을 쓰고 `cz bump`. 버전을 적어 둔 곳(Python 코드, 스크립트 네 개, 예시 세 개, 잠금 파일)이 같은지 `test_version.py`가 확인 ([CONTRIBUTING.md](CONTRIBUTING.md)의 "버전") |
+| 옛 수집 스크립트의 결과가 틀리는 버그를 고침 | `upload/__init__.py`의 `MIN_COLLECTOR`를 올리고 `CHANGELOG.md`에 적음 |
 | 명령이나 옵션의 이름을 바꿈 | `README.md`, `guide/`의 명령 (`test_guides.py`가 확인) |
 | 화면에 나오는 문구나 종료 코드를 바꿈 | `guide/deploy.md`의 "기대하는 결과", `README.md`의 종료 코드 표 |
 | 적용 순서가 달라지는 기능을 더함 | `guide/deploy.md`의 단계와 되돌리기 표 |

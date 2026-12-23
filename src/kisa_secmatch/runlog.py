@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TextIO
 
+from kisa_secmatch import __version__
 from kisa_secmatch.marker import MARKER
 
 LOGS = "logs"
@@ -90,7 +91,9 @@ def run_log(folder: Path, arguments: Sequence[str]) -> Iterator[RunLog]:
     log = RunLog(path, file, errors)
     # 실수로 저장소에 넣어도 pre-commit의 표식 검사가 막는다.
     stamp = now.astimezone(_KST).isoformat(timespec="seconds")
-    log.write(f"\n=== {stamp} kisa-secmatch {' '.join(arguments)} ({MARKER})\n")
+    log.write(
+        f"\n=== {stamp} kisa-secmatch {__version__} {' '.join(arguments)} ({MARKER})\n"
+    )
     sys.stdout = _Tee(screen, log)
     sys.stderr = _Tee(errors, log)
     try:
